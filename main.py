@@ -12,15 +12,23 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 import time
 from pathlib import Path
 
+import models
+
 log = logging.getLogger("gp_pipeline")
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def _model_help(stage: str) -> str:
+    st = models.STAGES[stage]
+    return f"{st.label} (default {st.default}). " + " ".join(f"[{c.id}] {c.description}" for c in st.choices)
+
+
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("input", nargs="?", help="input image (png/jpg/webp...)")
     p.add_argument("--from-json", help="skip stages 1-4 and build from an existing CharacterDoc JSON")
@@ -33,38 +41,60 @@ def parse_args(argv=None) -> argparse.Namespace:
     g.add_argument("--png", help="render a still PNG with Blender")
     g.add_argument("--mp4", help="render the animation to MP4 (use with --rig for the demo wave)")
     g.add_argument("--json-only", action="store_true", help="stop after stage 4 (bpy not imported)")
+    g.add_argument("--list-models", action="store_true",
+                   help="print the selectable models per stage as JSON (id, label, description, availability) and exit")
 
     g = p.add_argument_group("analysis")
     g.add_argument("--style", choices=["lineart", "fill", "both"], default="lineart")
     g.add_argument("--no-parts", action="store_true", help="single layer, skip pose-based part split")
-    g.add_argument("--bg", choices=["auto", "alpha", "rembg", "threshold", "none"], default="auto")
+    g.add_argument("--bg", choices=["auto", "alpha", "rembg", "threshold", "none"], default="auto",
+                   help="auto: the image's alpha if it has one, else the --bg-model, else a border-colour threshold")
+
+    g = p.add_argument_group("models (choices come from models.py; see --list-models)")
+    for stage, dest in (("background", "bg_model"), ("pose", "pose_model"), ("parts", "parts_model")):
+        g.add_argument(models.STAGES[stage].flag, dest=dest, choices=models.choice_ids(stage),
+                       default=models.default(stage), help=_model_help(stage))
     g.add_argument("--max-size", type=int, default=1024, help="longest image side after resize (px)")
     g.add_argument("--no-denoise", action="store_true")
+    g.add_argument("--no-defringe", action="store_true", help="keep the anti-aliased edge colours (may leave light specks)")
 
     g = p.add_argument_group("vectorize")
-    g.add_argument("--line-method", choices=["canny", "dark"], default="canny",
-                   help="canny: any image; dark: inked line art (keeps real line widths)")
+    g.add_argument("--line-method", choices=models.choice_ids("lines"), default=models.default("lines"),
+                   help=_model_help("lines"))
     g.add_argument("--line-width", type=float, default=2.0, help="line width in source pixels")
     g.add_argument("--line-color", choices=["fixed", "sample"], default="fixed")
     g.add_argument("--no-outline", action="store_true", help="skip the silhouette outline stroke")
     g.add_argument("--canny", type=int, nargs=2, default=(50, 150), metavar=("LOW", "HIGH"))
     g.add_argument("--epsilon", type=float, default=1.0, help="polyline simplification tolerance (px)")
     g.add_argument("--smooth", type=int, default=1, help="Chaikin smoothing iterations")
-    g.add_argument("--colors", type=int, default=8, help="fill palette size (k-means)")
+    g.add_argument("--colors", type=int, default=12, help="fill palette size (k-means)")
     g.add_argument("--min-area", type=float, default=30.0, help="drop fill regions smaller than this (px^2)")
-    g.add_argument("--vectorizer", choices=["builtin", "vtracer"], default="builtin", help="fill vectorizer")
+    g.add_argument("--vectorizer", choices=models.choice_ids("fills"), default=models.default("fills"),
+                   help=_model_help("fills"))
+    g.add_argument("--no-base-fill", action="store_true",
+                   help="no flat per-part underlay (gaps between fill regions then show the background)")
+    g.add_argument("--no-joint-caps", action="store_true", help="no extra fill behind joints (bent limbs can tear)")
 
     g = p.add_argument_group("blender")
     g.add_argument("--name", default="Character")
     g.add_argument("--height", type=float, default=2.0, help="character height in Blender units")
     g.add_argument("--rig", action="store_true", help="build an armature from the pose and bind the layers")
     g.add_argument("--animate", action="store_true", help="add a demo wave animation (implies --rig)")
+    g.add_argument("--skinning", choices=models.choice_ids("skinning"), default=models.default("skinning"),
+                   help=_model_help("skinning"))
     g.add_argument("--engine", choices=["eevee", "workbench", "cycles"], default="eevee")
     g.add_argument("--resolution", type=int, default=1024, help="render size of the long side (px)")
     g.add_argument("--opaque", action="store_true", help="white background instead of transparent PNG")
 
     p.add_argument("-v", "--verbose", action="store_true")
+    return p
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    p = build_parser()
     a = p.parse_args(argv)
+    if a.list_models:
+        return a
     if not a.input and not a.from_json:
         p.error("give an input image or --from-json")
     if a.mp4:
@@ -85,9 +115,10 @@ def make_doc(a):
 
     opt = Options(
         style=a.style, parts=not a.no_parts, max_size=a.max_size, bg=a.bg, denoise=not a.no_denoise,
+        bg_model=a.bg_model, pose_model=a.pose_model, parts_model=a.parts_model, defringe=not a.no_defringe,
         line_method=a.line_method, line_width=a.line_width, line_color=a.line_color, outline=not a.no_outline,
         epsilon=a.epsilon, smooth=a.smooth, canny=tuple(a.canny), n_colors=a.colors, min_area=a.min_area,
-        vectorizer=a.vectorizer,
+        vectorizer=a.vectorizer, base_fill=not a.no_base_fill, joint_caps=not a.no_joint_caps,
     )
     return image_to_doc(a.input, opt)
 
@@ -102,10 +133,11 @@ def build_blender(doc, a) -> None:
     if a.rig:
         import rig
 
-        arm = rig.build_armature(doc, obj, mapping)
+        arm = rig.build_armature(doc, obj, mapping, skinning=a.skinning)
         if arm is not None and a.animate:
             rig.add_demo_animation(arm)
-    render.setup_camera(mapping, resolution=a.resolution)
+    # Leave room for the arms when animating a tall character.
+    render.setup_camera(mapping, resolution=a.resolution, min_aspect=0.9 if a.animate else 0.0)
     render.setup_render(a.engine, transparent=not a.opaque)
     if a.out:
         render.save_blend(a.out)
@@ -117,6 +149,9 @@ def build_blender(doc, a) -> None:
 
 def main(argv=None) -> int:
     a = parse_args(argv)
+    if a.list_models:
+        print(json.dumps(models.catalog(), indent=2))
+        return 0
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     t0 = time.time()
     doc = make_doc(a)

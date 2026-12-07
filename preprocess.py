@@ -3,7 +3,7 @@
 No Blender imports here. Background removal tries, in order (for ``bg="auto"``):
 
 1. the image's own alpha channel, if it has a meaningful one;
-2. ``rembg`` (U^2-Net), if installed;
+2. ``rembg`` with the chosen model (``isnet-anime`` by default; see ``models.py``), if installed;
 3. a border-color threshold, which works well for flat studio/white backgrounds.
 """
 
@@ -91,7 +91,7 @@ def _keep_main_components(alpha: np.ndarray, min_frac: float = 0.02) -> np.ndarr
     return np.where(keep[lab], alpha, 0).astype(np.uint8)
 
 
-def remove_background(rgba: np.ndarray, method: str = "auto", rembg_model: str = "u2net") -> tuple[np.ndarray, str]:
+def remove_background(rgba: np.ndarray, method: str = "auto", rembg_model: str = "isnet-anime") -> tuple[np.ndarray, str]:
     rgb = rgba[..., :3]
     if method in ("auto", "alpha") and _has_real_alpha(rgba):
         return rgba[..., 3].copy(), "alpha"
@@ -107,13 +107,36 @@ def remove_background(rgba: np.ndarray, method: str = "auto", rembg_model: str =
     return _alpha_threshold(rgb), "threshold"
 
 
+def defringe_edges(rgb: np.ndarray, alpha: np.ndarray, band: int = 2) -> np.ndarray:
+    """Replace the colour of the outermost ``band`` px of the character with the nearest inner colour.
+
+    Anti-aliased edge pixels are a blend with the old background (usually white);
+    left alone they become light specks and slivers in the fills.
+    """
+    fg = (alpha > 127).astype(np.uint8)
+    inner = cv2.erode(fg, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * band + 1, 2 * band + 1)))
+    edge = (fg > 0) & (inner == 0)
+    if not edge.any() or not inner.any():
+        return rgb
+    # Label of the nearest inner pixel for every pixel.
+    _, lab = cv2.distanceTransformWithLabels(1 - inner, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    ys, xs = np.nonzero(inner)
+    order = lab[ys, xs]  # label id of each inner pixel
+    lut = np.zeros((lab.max() + 1, 3), np.uint8)
+    lut[order] = rgb[ys, xs]
+    out = rgb.copy()
+    out[edge] = lut[lab[edge]]
+    return out
+
+
 def preprocess(
     path: str,
     max_size: int = 1024,
     bg: str = "auto",
     denoise: bool = True,
     crop: bool = True,
-    rembg_model: str = "u2net",
+    rembg_model: str = "isnet-anime",
+    defringe: bool = True,
 ) -> Preprocessed:
     rgba = load_rgba(path)
     h, w = rgba.shape[:2]
@@ -127,6 +150,8 @@ def preprocess(
         raise ValueError("Background removal left nothing; try --bg none or --bg threshold")
 
     rgb = np.ascontiguousarray(rgba[..., :3])
+    if defringe:
+        rgb = defringe_edges(rgb, alpha)
     if denoise:
         # Edge-preserving: flattens texture/JPEG noise but keeps line edges sharp.
         rgb = cv2.bilateralFilter(rgb, d=7, sigmaColor=40, sigmaSpace=7)

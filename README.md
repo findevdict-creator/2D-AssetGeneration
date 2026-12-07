@@ -20,15 +20,15 @@ and the EEVEE render of the generated Grease Pencil object (`--style both`).*
 
 | # | Stage | Module | Needs bpy |
 |---|-------|--------|-----------|
-| 1 | Preprocess: background removal (alpha / rembg / threshold), resize, bilateral denoise, crop | `preprocess.py` | no |
-| 2 | Analyze: MediaPipe pose keypoints, keypoint-driven body-part segmentation | `analyze.py` | no |
-| 3 | Vectorize: lines (Canny or dark-ink, skeletonize, trace, simplify) and fills (k-means in Lab, contours; or vtracer) | `vectorize.py` | no |
+| 1 | Preprocess: background removal (alpha / rembg model / threshold), resize, edge defringe, bilateral denoise, crop | `preprocess.py` | no |
+| 2 | Analyze: pose keypoints (MediaPipe or RTMW/RTMPose), body-part segmentation (nearest bone, clothing parsing or SAM) | `analyze.py` | no |
+| 3 | Vectorize: lines (XDoG / dark-ink / Canny / learned line art, skeletonize, trace, simplify), per-part base fills and joint caps, detail fills (k-means in Lab, contours; or vtracer) | `vectorize.py` | no |
 | 4 | Intermediate JSON: parts, layers, strokes `{points, color, width, fill}` | `schema.py`, glued by `pipeline.py` | no |
 | 5 | Builder: GP object, a layer group per part with `fills` and `lines` layers, materials, pixel to XZ mapping | `gp_builder.py` | yes |
-| 6 | Rig (optional): armature from keypoints, rigid per-part vertex groups, GP armature modifier, demo animation | `rig.py` | yes |
+| 6 | Rig (optional): armature from keypoints, smooth (blended at joints) or rigid vertex groups, GP armature modifier, demo animation | `rig.py`, `skinning.py` | yes |
 | 7 | Output: orthographic front camera, PNG / MP4 render, `.blend` | `render.py` | yes |
 
-`main.py` is the CLI. `preview.py` draws a doc with OpenCV so you can tune stages 1 to 4 without Blender.
+`main.py` is the CLI. `models.py` lists the selectable models of every stage. `preview.py` draws a doc with OpenCV so you can tune stages 1 to 4 without Blender.
 
 Stages 1 to 4 never import `bpy`, so they can run in another environment, and the JSON can be edited by hand and rebuilt with `--from-json`.
 
@@ -45,13 +45,52 @@ pip install -r requirements.txt          # requirements-dev.txt adds pytest
 Headless Linux (servers, CI, containers): rendering needs EGL. Install Mesa and it renders on the CPU:
 
 ```bash
-sudo apt-get install libegl1 libegl-mesa0 libgl1-mesa-dri
+sudo apt-get install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
 ```
 
 Building the `.blend` works without them; only `--png` / `--mp4` need a GPU context.
+MediaPipe also needs `libegl1` and `libgles2` even without rendering.
 
-Model files download on first use: MediaPipe's `pose_landmarker_full.task` into
-`~/.cache/gp_pipeline` (override with `GP_PIPELINE_MODELS`) and rembg's U²-Net into `~/.u2net`.
+Optional RTMW / RTMPose pose models (recommended for stylised art):
+
+```bash
+pip install --no-deps -r requirements-pose.txt   # --no-deps keeps the headless OpenCV
+```
+
+Model files download on first use: MediaPipe's `.task` files and the Informative Drawings
+line model into `~/.cache/gp_pipeline` (override with `GP_PIPELINE_MODELS`), rembg models
+(background, clothing parsing, SAM) into `~/.rembg/models` (override with `REMBG_HOME`),
+RTMW/RTMPose into `~/.cache/rtmlib`.
+
+## Models
+
+Every model stage is selectable. `python main.py --list-models` prints the full list as JSON
+(per stage: CLI flag, default, and for each choice its id, label, description, download size,
+weights source and whether it can run in this install); `models.catalog()` returns the same dict.
+The CLI options are built from that list, so `--help` and the JSON never disagree.
+
+| Stage | Flag | Default | Choices |
+|-------|------|---------|---------|
+| Background | `--bg-model` | `isnet-anime` | `isnet-anime`, `birefnet-general`, `birefnet-general-lite`, `birefnet-portrait`, `isnet-general-use`, `u2net`, `u2net_human_seg` |
+| Pose | `--pose-model` | `auto` | `auto` (MediaPipe, then RTMW if it finds nobody), `mediapipe-full/heavy/lite`, `rtmw`, `rtmpose`, `none` |
+| Parts | `--parts-model` | `cloth` | `cloth` (U²-Net clothing parsing + nearest bone), `geometric` (nearest bone), `sam` (experimental) |
+| Lines | `--line-method` | `xdog` | `xdog`, `dark`, `canny`, `informative` (learned line art) |
+| Fills | `--vectorizer` | `builtin` | `builtin` (k-means), `vtracer` |
+| Skinning | `--skinning` | `smooth` | `smooth`, `rigid` |
+
+Notes from the cartoon turnaround test sheet: IS-Net anime cuts out drawn characters without
+the light halo U²-Net leaves; XDoG gives one centre line per ink line (Canny gives two);
+clothing parsing puts the hoodie/trousers split on the real hem. RTMW is trained on 14 datasets
+including Human-Art (cartoons, paintings), and its person box comes from the alpha mask, so no
+person detector has to recognise the cartoon. SAM splits a one-piece outfit poorly (sleeve vs.
+torso), so it stays experimental.
+
+Output quality fixes that are always on (switch off with `--no-defringe`, `--no-base-fill`, `--no-joint-caps`):
+anti-aliased edge pixels take the nearest inner colour (no light specks at the silhouette),
+each part gets a flat underlay in its main colour (no background showing between fill regions),
+and the part behind each joint gets a cap (on its own `caps` layer, kept rigid) that shows when the
+limb in front rotates away. With `--skinning smooth` points near a joint are shared 50/50 between
+the two bones there, fading out over 35% of the child bone's length.
 
 ## Usage
 
@@ -59,7 +98,10 @@ Model files download on first use: MediaPipe's `pose_landmarker_full.task` into
 # Line art only (milestone 1)
 python main.py hero.png --style lineart --out hero.blend
 
-# Inked drawings: trace the ink centre lines and keep their real thickness
+# Pick models per stage (see --list-models)
+python main.py hero.png --style both --bg-model birefnet-general --pose-model rtmw --parts-model cloth --out hero.blend
+
+# Black-ink drawings: threshold the dark pixels instead of XDoG
 python main.py hero.png --style lineart --line-method dark --out hero.blend
 
 # Flat-colour fills + lines, render a PNG
@@ -75,7 +117,7 @@ python main.py hero.png --style both --json-only --json hero.json --preview prev
 python main.py --from-json hero.json --rig --out hero.blend
 ```
 
-Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny LOW HIGH`,
+Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny LOW HIGH`, `--colors` (default 12),
 `--epsilon` (simplification, px), `--smooth` (Chaikin iterations), `--line-width`,
 `--min-area`, `--vectorizer vtracer`, `--height` (Blender units), `--engine {eevee,workbench,cycles}`,
 `--resolution`, `--opaque`. Run `python main.py -h` for the full list.
@@ -130,12 +172,9 @@ the Blender test is skipped if `bpy` isn't installed. They build and save a `.bl
 
 ## Limitations and next steps
 
-- Part segmentation is geometric (nearest bone core), not learned: arms crossing the torso, loose
-  clothing and props (the astronaut's helmet) can land in the wrong part. A human-parsing model
-  (e.g. SCHP / MediaPipe multiclass selfie segmenter) would slot into `analyze.segment_parts`.
-- MediaPipe is trained on photos; on stylised cartoons it often finds no pose, and the pipeline then
-  falls back to a single `body` layer with a one-bone rig.
-- Rigid per-part skinning tears at the joints when bones bend a lot (classic cut-out look). Overlapping
-  joint caps or smooth weights near joints would hide this.
+- Clothing parsing only knows upper / lower garments; within a garment (sleeve vs. torso) parts are
+  still split by the nearest bone, so arms crossing the torso can land in the wrong part.
+- MediaPipe is trained on photos; on stylised cartoons it may find no pose (`auto` then tries RTMW,
+  if installed). On back views MediaPipe can swap left and right legs.
+- Joint caps hide tears but can show as a small bump of colour outside the silhouette at extreme bends.
 - Fills are flat k-means colours; gradients posterise. Raise `--colors` or use `--vectorizer vtracer`.
-- Background-coloured specks at the silhouette edge can become small white fills.

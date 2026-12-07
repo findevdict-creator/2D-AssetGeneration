@@ -35,6 +35,10 @@ from schema import CharacterDoc
 log = logging.getLogger(__name__)
 
 
+# Layer order inside a part (bottom to top); unknown names go with the lines.
+LAYER_ORDER = {"caps": -1, "fills": 0, "lines": 1}
+
+
 @dataclass
 class Mapping:
     """Pixel -> world transform for one doc."""
@@ -151,7 +155,7 @@ def build_grease_pencil(
     # gp.layers is ordered bottom -> top, so create back-to-front.
     for part in doc.sorted_parts():
         group = gp.layer_groups.new(part.name)
-        for layer_doc in sorted(part.layers, key=lambda l: 0 if l.name == "fills" else 1):
+        for layer_doc in sorted(part.layers, key=lambda l: LAYER_ORDER.get(l.name, 1)):
             layer = gp.layers.new(f"{part.name}.{layer_doc.name}", layer_group=group)
             layer.use_lights = False
             drawing = layer.frames.new(frame).drawing

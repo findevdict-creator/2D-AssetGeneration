@@ -5,6 +5,11 @@ Lines
     of an ink line) -> skeletonize -> trace polylines. Works on anything.
     ``dark``: adaptive threshold of dark pixels -> skeletonize -> trace. Better
     for inked line art; also measures each line's real thickness.
+    ``xdog``: thresholded difference of Gaussians, which responds to thin dark
+    ridges (ink lines, also coloured ones) but much less to colour edges, so
+    each ink line gives one centre line. Keeps line widths like ``dark``.
+    ``informative``: a learned line-art model (Informative Drawings, ONNX)
+    redraws the image as line art first; then as ``dark``.
     Plus an optional silhouette outline from the alpha mask.
 
 Fills
@@ -13,6 +18,12 @@ Fills
     the smaller regions drawn on top of them).
     ``vtracer``: hand each part to vtracer (polygon mode, stacked) instead.
 
+Underlays (``underlays``): per part, one flat polygon of the whole part in
+its dominant colour, drawn under the detailed fills so gaps between fill
+regions never show the background, plus "joint caps": the part behind a joint
+gets an extra patch of the joint area, which shows through when the part in
+front rotates away (no white tears at shoulders, hips, elbows, knees).
+
 Every function returns plain numpy polylines in pixel coordinates (x, y);
 ``pipeline.py`` turns them into schema objects.
 """
@@ -20,8 +31,11 @@ Every function returns plain numpy polylines in pixel coordinates (x, y);
 from __future__ import annotations
 
 import logging
+import os
 import re
+import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -213,6 +227,67 @@ def split_by_labels(points: np.ndarray, labels: np.ndarray | None, closed: bool,
 # --------------------------------------------------------------------- lines
 
 
+def xdog_mask(gray: np.ndarray, fg: np.ndarray, sigma: float | None = None, k: float = 1.6,
+              tau: float = 0.98, eps: float = -0.008) -> np.ndarray:
+    """Dark-ridge mask from a difference of Gaussians (Winnemoeller et al. 2012, thresholded)."""
+    g = gray.astype(np.float32) / 255.0
+    if sigma is None:  # scale with the image: ~1 px at 512, ~1.6 px at 1024
+        sigma = float(np.clip(max(g.shape) / 640.0, 0.8, 2.5))
+    g1 = cv2.GaussianBlur(g, (0, 0), sigma)
+    g2 = cv2.GaussianBlur(g, (0, 0), sigma * k)
+    d = g1 - tau * g2
+    m = (d < eps) & fg
+    # Colour edges also give a (weaker, one-sided) response; keep only pixels
+    # that are clearly darker than their wider neighbourhood.
+    wide = cv2.GaussianBlur(g, (0, 0), sigma * 4)
+    m &= g1 < wide - 0.025
+    m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    return m > 0
+
+
+INFORMATIVE_URL = "https://huggingface.co/rocca/informative-drawings-line-art-onnx/resolve/main/model.onnx"
+MODEL_DIR = Path(os.environ.get("GP_PIPELINE_MODELS", Path.home() / ".cache" / "gp_pipeline"))
+_ort_sessions: dict = {}
+
+
+def _onnx_session(url: str, filename: str):
+    import onnxruntime as ort
+
+    if filename not in _ort_sessions:
+        path = MODEL_DIR / filename
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            log.info("downloading %s", url)
+            tmp = path.with_suffix(".part")
+            urllib.request.urlretrieve(url, tmp)
+            tmp.rename(path)
+        _ort_sessions[filename] = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    return _ort_sessions[filename]
+
+
+def informative_lines(rgb: np.ndarray, alpha: np.ndarray, long_side: int = 768) -> np.ndarray:
+    """Run the Informative Drawings line-art generator; returns HxW uint8 (0 = ink, 255 = paper)."""
+    sess = _onnx_session(INFORMATIVE_URL, "informative_drawings_anime.onnx")
+    inp = sess.get_inputs()[0]
+    h, w = rgb.shape[:2]
+    a = (alpha.astype(np.float32) / 255.0)[..., None]
+    img = rgb.astype(np.float32) * a + 255 * (1 - a)
+    fixed = [d for d in inp.shape[2:] if isinstance(d, int)]
+    if len(fixed) == 2:  # exported with a fixed size
+        th, tw = fixed
+    else:
+        s = long_side / max(h, w)
+        th, tw = max(8, round(h * s / 8) * 8), max(8, round(w * s / 8) * 8)
+    x = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA) / 255.0
+    x = x.transpose(2, 0, 1)[None].astype(np.float32)
+    y = np.asarray(sess.run(None, {inp.name: x})[0])[0]
+    y = y[0] if y.ndim == 3 else y
+    if y.max() > 1.5:  # some exports output 0..255
+        y = y / 255.0
+    y = cv2.resize(np.clip(y, 0, 1).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    return (y * 255).astype(np.uint8)
+
+
 def line_mask(rgb: np.ndarray, alpha: np.ndarray, method: str = "canny", low: int = 50, high: int = 150) -> np.ndarray:
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     fg = alpha > 127
@@ -222,6 +297,13 @@ def line_mask(rgb: np.ndarray, alpha: np.ndarray, method: str = "canny", low: in
         edges &= inner  # the silhouette is handled by the outline stroke
         edges = cv2.dilate(edges.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
         return edges & fg
+    if method == "xdog":
+        return xdog_mask(gray, fg)
+    if method == "informative":
+        drawn = informative_lines(rgb, alpha)
+        m = (drawn < 128) & fg
+        m = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        return m > 0
     if method == "dark":
         block = max(15, (min(gray.shape) // 40) | 1)
         th = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, 10) > 0
@@ -248,7 +330,8 @@ def extract_lines(
 ) -> list[VLine]:
     mask = line_mask(rgb, alpha, method, *canny)
     skel = skeletonize(mask)
-    thickness = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3) if method == "dark" else None
+    measure = method in ("dark", "xdog", "informative")
+    thickness = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3) if measure else None
 
     dense: list[tuple[np.ndarray, bool, float]] = []
     for path in trace_skeleton(skel, min_length=min_length):
@@ -354,6 +437,96 @@ def extract_fills(
             for area, poly in _region_polys(pmask & (q == ci), min_area, epsilon, smooth):
                 out.append(VFill(part=part, points=poly, color=color, order=-area))
     log.info("fills: %d regions, %d colors", len(out), len(palette))
+    return out
+
+
+def _mode_color(rgb: np.ndarray, mask: np.ndarray, bins: int = 12) -> tuple[float, float, float, float]:
+    """Most common colour under ``mask`` (coarse Lab histogram), averaged within its bin."""
+    px = rgb[mask]
+    if not len(px):
+        return (0.5, 0.5, 0.5, 1.0)
+    lab = cv2.cvtColor(px[None], cv2.COLOR_RGB2LAB)[0].astype(np.int32)
+    key = (lab[:, 0] * bins // 256) * bins * bins + (lab[:, 1] * bins // 256) * bins + lab[:, 2] * bins // 256
+    top = np.bincount(key).argmax()
+    c = px[key == top].mean(0) / 255.0
+    return (*c.tolist(), 1.0)
+
+
+def _mask_polys(mask: np.ndarray, min_area: float, epsilon: float) -> list[np.ndarray]:
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    out = []
+    for c in contours:
+        if cv2.contourArea(c) >= min_area:
+            p = simplify(c.reshape(-1, 2).astype(np.float32), epsilon, True)
+            if len(p) >= 3:
+                out.append(p)
+    return out
+
+
+CAP_ORDER = -1e11  # VFill.order of joint caps (pipeline puts them on a 'caps' layer)
+
+
+def underlays(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    labels: np.ndarray | None,
+    part_names: list[str],
+    keypoints: dict | None = None,
+    joints: list | None = None,
+    part_z: dict | None = None,
+    base: bool = True,
+    caps: bool = True,
+    grow: int = 2,
+    min_area: float = 30.0,
+    epsilon: float = 1.0,
+) -> list[VFill]:
+    """Flat base polygon per part plus joint caps (see module docstring). Orders are below every detail fill."""
+    fg = alpha > 127
+    if labels is None:
+        labels = np.where(fg, 0, -1)
+    out: list[VFill] = []
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)) if grow else None
+    if base:
+        for i in range(len(part_names)):
+            pm = labels == i
+            if not pm.any():
+                continue
+            col = _mode_color(rgb, pm)
+            grown = (cv2.dilate(pm.astype(np.uint8), k) > 0) & fg if k is not None else pm
+            for poly in _mask_polys(grown, min_area, epsilon):
+                out.append(VFill(part=i, points=poly, color=col, order=-1e12))
+    if caps and joints and keypoints:
+        index = {n: i for i, n in enumerate(part_names)}
+        part_z = part_z or {}
+        ls, rs = keypoints.get("left_shoulder"), keypoints.get("right_shoulder")
+        sw = float(np.hypot(ls[0] - rs[0], ls[1] - rs[1])) if ls and rs else max(alpha.shape) / 6
+        h, w = alpha.shape
+        for a, b, kpn in joints:
+            if a not in index or b not in index or kpn not in keypoints:
+                continue
+            x, y = keypoints[kpn][:2]
+            # The part drawn behind gets the cap; it shows only where the front part moves away.
+            back, front = (a, b) if part_z.get(a, 0) <= part_z.get(b, 0) else (b, a)
+            # Cap radius ~ the thickness of the limb at the joint.
+            limb = b  # the child is the limb
+            lm = (labels == index[limb]).astype(np.uint8)
+            dt = cv2.distanceTransform(lm, cv2.DIST_L2, 5)
+            win = int(0.6 * sw)
+            x0, y0, x1, y1 = max(0, int(x) - win), max(0, int(y) - win), min(w, int(x) + win + 1), min(h, int(y) + win + 1)
+            half = float(dt[y0:y1, x0:x1].max()) if x1 > x0 and y1 > y0 else 0.0
+            r = int(np.clip(2.0 * half, 0.15 * sw, 0.8 * sw))
+            disc = np.zeros((h, w), np.uint8)
+            cv2.circle(disc, (int(round(x)), int(round(y))), r, 1, -1)
+            # Only the two parts' own pixels: a cap must never paint over a third part.
+            region = (disc > 0) & ((labels == index[a]) | (labels == index[b]))
+            if not region.any():
+                continue
+            front_px = region & (labels == index[front])
+            col = _mode_color(rgb, front_px if front_px.any() else region)
+            region = cv2.morphologyEx(region.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
+            for poly in _mask_polys(region, min_area, epsilon):
+                out.append(VFill(part=index[back], points=poly, color=col, order=CAP_ORDER))
+    log.info("underlays: %d polygons (base=%s, caps=%s)", len(out), base, caps)
     return out
 
 
