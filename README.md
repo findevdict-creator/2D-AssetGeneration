@@ -45,7 +45,7 @@ pip install -r requirements.txt          # requirements-dev.txt adds pytest
 Headless Linux (servers, CI, containers): rendering needs EGL. Install Mesa and it renders on the CPU:
 
 ```bash
-sudo apt-get install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
+sudo apt-get install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri   # libgles2: MediaPipe
 ```
 
 Building the `.blend` works without them; only `--png` / `--mp4` need a GPU context.
@@ -122,6 +122,47 @@ Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny L
 `--min-area`, `--vectorizer vtracer`, `--height` (Blender units), `--engine {eevee,workbench,cycles}`,
 `--resolution`, `--opaque`. Run `python main.py -h` for the full list.
 
+## Web UI and Docker
+
+A small web app (`server/`: FastAPI backend + plain HTML/JS, no build step) wraps the CLI:
+upload an image, pick the style, colours, models, rig/animation and render options, then preview
+and download the render PNG, MP4, `.blend`, JSON and debug previews.
+
+```bash
+docker build -t gp-pipeline .
+docker run --rm -p 8000:8000 -v gp-data:/data gp-pipeline     # open http://localhost:8000
+```
+
+The image is `python:3.13-slim-bookworm` + Mesa (EEVEE/Workbench render on the CPU, no GPU needed).
+At build time `docker/warmup.py` runs stages 1-4 once with the default options, so whatever models
+the defaults use are baked in and the container works offline; other models download on first use
+(mount a volume on `/models` to keep them). Build args: `PRELOAD_MODELS=0` skips the warm-up,
+`POSE_EXTRAS=0` skips the optional pose models in `requirements-pose.txt` when that file exists.
+The CLI works in the same image:
+
+```bash
+docker run --rm -v "$PWD:/work" -w /work gp-pipeline python /app/main.py hero.png --style both --png hero_render.png
+```
+
+Without Docker: `pip install -r requirements.txt -r requirements-server.txt`, then
+`uvicorn server.app:app --port 8000`.
+
+How it works:
+
+- **Model and method pickers come from the CLI.** `GET /api/options` reads `main.build_parser()`;
+  every option declared with `choices=[...]` becomes a dropdown, and options the page doesn't already
+  place (for example `--pose-model`) are added under **Models** automatically. When a `models.py`
+  registry exists, its `catalog()` supplies the labels, descriptions, download sizes and whether each
+  model is installed (missing ones are shown greyed out). Every other on/off flag (`store_true`)
+  becomes a checkbox under **Fine tuning**; a `--no-x` flag shows as an "X" box ticked by default.
+  Adding a model or switch to the pipeline needs no frontend change.
+- Each job runs `main.py` in its own subprocess (bpy is one global scene per process), one job at a time.
+- API: `POST /api/jobs` (multipart: `image` + option fields), `GET /api/jobs/{id}` (status, log, outputs),
+  `GET /api/jobs/{id}/files/{name}`, `GET /api/jobs`, `GET /api/options`, `GET /api/health`.
+- Jobs are kept in memory; their files live in `/data/jobs`. Settings (env vars): `GP_MAX_JOBS` (1),
+  `GP_KEEP_JOBS` (50 newest kept), `GP_JOB_TIMEOUT` (1800 s), `GP_MAX_UPLOAD_MB` (25), `GP_DATA_DIR`.
+- There is no authentication: run it on your machine or behind your own auth/proxy.
+
 ## Intermediate JSON
 
 ```json
@@ -141,6 +182,83 @@ Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny L
 Pixel coordinates (y down), sRGB colours in 0..1, widths in pixels. Parts are drawn by ascending `z`
 (legs, torso, head, arms); within a layer, later strokes are on top. Part names are also bone names:
 `head, torso, upper_arm.L/R, forearm.L/R, thigh.L/R, shin.L/R` (`body` when no pose is found).
+
+## 2D scenes
+
+`scene.py` builds whole shots: a scene image split into parallax layers, any number of characters
+and props placed in it, a moving camera and character animation. It lives in new modules and reuses
+the character pipeline for every asset.
+
+![scene image, estimated depth, layer bands](docs/scene_layers.jpg)
+
+*`scene.py split`: input, depth (here the model-free `gradient` prior), and the three layers.*
+
+![camera pan with parallax and a walking character](docs/scene_pan_walk.jpg)
+
+*Frames 1, 16, 32, 48 of `--camera pan` with a rigged character walking along a path: the near
+ground and tree slide further than the far mountains.*
+
+| Stage | Module | Needs bpy |
+|-------|--------|-----------|
+| Depth: Depth Anything V2 (ONNX, small/base/large), any HF depth model, or a model-free ground-plane prior | `depth.py` | no |
+| Layer separation: regions from SLIC superpixels or SAM 2.1 masks, grouped into depth bands, backdrop inpainted, each layer vectorized | `layering.py` | no |
+| Scene description: items (layer / character / prop), anchor, on-screen height, depth, flip, path, animation, camera | `scene_schema.py` | no |
+| Assembly + depth placement (multiplane camera) + camera motion | `scene_builder.py` | yes |
+| Character animations: idle, wave, walk, run, jump, nod, cheer, dance, flap | `animations.py` | yes |
+
+```bash
+# What can be selected (depth models, segmenters, inpainters, camera motions, animations) as JSON
+python scene.py models
+
+# Scene image -> layers + scene.json + layers_preview.png (no Blender)
+python scene.py split landscape.jpg --out-dir shot --layers 3 --depth-model depth-anything-v2-small --segmenter slic
+
+# ...and in one go: add a character walking from left to right, pan the camera, render
+python scene.py split landscape.jpg --out-dir shot \
+    --character hero.json,x=0.2,y=0.92,h=0.35,anim=walk,to=0.7:0.92 \
+    --prop rock.png,x=0.85,y=0.95,h=0.1,depth=-1 \
+    --camera pan --direction right --amount 0.2 --frames 96 \
+    --build shot/shot.blend --mp4 shot/shot.mp4
+
+# Rebuild an edited scene.json, with a different camera move
+python scene.py build shot/scene.json --camera dolly --direction in --amount 0.3 --mp4 shot/dolly.mp4
+
+# Assets only, no backdrop (transparent render)
+python scene.py assemble --out duo/scene.json --character a.json,x=0.3,anim=wave --character b.json,x=0.7,anim=dance,flip=1 --build duo/duo.blend
+```
+
+`--character` / `--prop` take `path[,key=value...]`: a `.json` path is a CharacterDoc, anything
+else an image that goes through the character pipeline. Keys: `x`, `y` (anchor of the feet, 0..1 of
+the frame), `h` (on-screen height, fraction of the frame), `depth` (world units behind the
+reference plane, negative = in front), `anim`, `flip=1`, `to=U:V` (walk there over the shot),
+`name`, `rig=0/1`. Characters with an animation are rigged automatically.
+
+**Models.** Every choice is an id from `scene.py models`, so a frontend can show the same list
+(each entry has `label`, `size_mb`, `license`, `note` and whether it is `available` here):
+
+- Depth (`--depth-model`): `depth-anything-v2-small` (default, Apache-2.0, ~100 MB, runs on
+  onnxruntime with no PyTorch), `-base` and `-large` (better edges, CC-BY-NC-4.0), `hf:<repo>` for any
+  `transformers` depth model (needs torch), and `gradient` (no model).
+- Regions (`--segmenter`): `slic` (default, no model), `sam2-tiny|small|base-plus|large` (SAM 2.1
+  automatic masks through `transformers`, needs torch), `none` (pure depth bands).
+- Backdrop fill (`--inpaint`): `telea` (default), `ns`, `none`.
+
+If a model can't be loaded (not installed, no network) the stage logs a warning and falls back to
+the model-free option; pass `--strict` to fail instead. ONNX weights download once into `$GP_PIPELINE_MODELS`.
+
+**Depth placement.** The perspective camera fits the reference plane exactly. An item `d` units
+behind it is scaled by `(D + d) / D` (with `D` the camera distance, set by `--lens`), so the still
+frame looks exactly like the source image, and a camera move gives true parallax. `--parallax`
+sets how far back the backdrop goes (in camera distances). With `fit_motion` (default) the
+camera crops in just enough that a pan or pull-back never shows past the backdrop's edge.
+
+**Camera** (`--camera`): `static`, `pan` (`left/right/up/down`, `--amount` = fraction of the frame),
+`dolly` (`in/out`, moves the camera: parallax), `zoom` (`in/out`, changes the lens: no parallax),
+`sway` (back-and-forth pan).
+
+Scene limitations: layers are flat cut-outs, so a big camera move shows their edges (the
+backdrop is inpainted, nearer layers are not); the walk is a front-view cycle, since characters are
+drawn facing the camera; and the model-free depth prior only knows "lower is nearer".
 
 ## Grease Pencil v3 notes (Blender 4.3+)
 

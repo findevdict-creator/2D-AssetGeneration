@@ -29,6 +29,8 @@ def _model_help(stage: str) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The CLI definition. The web server reads it too, so every option with ``choices``
+    (models, methods, engines...) shows up as a picker in the UI without extra code."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("input", nargs="?", help="input image (png/jpg/webp...)")
     p.add_argument("--from-json", help="skip stages 1-4 and build from an existing CharacterDoc JSON")

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image to Grease Pencil</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Image to Grease Pencil</h1>
+  <p>Upload a character image, pick the options, and get a layered Blender Grease Pencil character back.</p>
+</header>
+
+<main>
+  <form id="form">
+    <label id="drop" class="drop">
+      <input type="file" id="file" name="image" accept="image/*" required hidden>
+      <img id="thumb" alt="" hidden>
+      <span id="drop-text">Drop an image here or click to choose</span>
+    </label>
+
+    <fieldset>
+      <legend>Drawing</legend>
+      <label>Style
+        <select name="style" data-choice></select>
+      </label>
+      <label>Colors <output id="colors-out">8</output>
+        <input type="range" name="colors" min="2" max="24" value="8" oninput="document.getElementById('colors-out').value=this.value">
+      </label>
+      <label>Line method
+        <select name="line_method" data-choice></select>
+      </label>
+      <label>Line colour
+        <select name="line_color" data-choice></select>
+      </label>
+      <label>Line width (px)
+        <input type="number" name="line_width" value="2" min="0.5" max="20" step="0.5">
+      </label>
+    </fieldset>
+
+    <fieldset id="models">
+      <legend>Models</legend>
+      <label>Background removal method
+        <select name="bg" data-choice></select>
+      </label>
+      <label>Fill vectorizer
+        <select name="vectorizer" data-choice></select>
+      </label>
+      <!-- any other pipeline option with choices (e.g. new models) is added here by app.js -->
+    </fieldset>
+
+    <fieldset>
+      <legend>Cut-out</legend>
+      <label class="check"><input type="checkbox" name="parts" checked> Split into body parts (pose)</label>
+      <label class="check"><input type="checkbox" name="rig"> Rig with an armature</label>
+      <label class="check"><input type="checkbox" name="animate"> Render demo wave animation (MP4)</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Render</legend>
+      <label class="check"><input type="checkbox" name="render" checked> Render a PNG</label>
+      <label>Engine
+        <select name="engine" data-choice></select>
+      </label>
+      <label>Resolution (long side)
+        <input type="number" name="resolution" value="1024" min="128" max="4096" step="64">
+      </label>
+      <label class="check"><input type="checkbox" name="opaque"> White background</label>
+      <label class="check"><input type="checkbox" name="json_only"> Preview only (skip Blender)</label>
+    </fieldset>
+
+    <fieldset id="flags" hidden>
+      <legend>Fine tuning</legend>
+    </fieldset>
+
+    <button type="submit" id="go">Generate</button>
+  </form>
+
+  <section id="result">
+    <div id="status" class="status idle">No job yet.</div>
+    <div id="outputs"></div>
+    <details id="log-box"><summary>Log</summary><pre id="log"></pre></details>
+    <h2>Recent jobs</h2>
+    <ul id="history"></ul>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
