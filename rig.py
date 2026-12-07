@@ -1,8 +1,12 @@
 """Stage 6 (optional): armature from pose keypoints, bound to the GP layers.
 
 Bone names equal part names (``torso``, ``head``, ``upper_arm.L``, ...), so
-each part's strokes go to the vertex group of the same name with weight 1
-(rigid skinning, the usual cut-out style for 2D characters). Bones lie in the
+each part's strokes go to the vertex group of the same name. Skinning:
+
+* ``rigid``: weight 1 to the part's own bone (classic cut-out style).
+* ``smooth`` (default): points within a blend radius of a joint are shared
+  between the two bones meeting there (50/50 at the joint, fading to the own
+  bone at the radius), so a bend stretches the drawing instead of tearing it. Bones lie in the
 XZ picture plane with their local Z axis pointing at the camera, so rotating
 a pose bone around Z bends it within the drawing.
 """
@@ -16,6 +20,7 @@ import bpy
 import numpy as np
 
 from gp_builder import Mapping
+from skinning import joint_weights
 from schema import CharacterDoc
 
 log = logging.getLogger(__name__)
@@ -43,7 +48,8 @@ def _kp(doc: CharacterDoc, name: str, vis: float = 0.3):
     return np.array(v[:2], np.float64)
 
 
-def build_armature(doc: CharacterDoc, gp_obj: bpy.types.Object, mapping: Mapping, scene=None) -> bpy.types.Object | None:
+def build_armature(doc: CharacterDoc, gp_obj: bpy.types.Object, mapping: Mapping, scene=None,
+                   skinning: str = "smooth", blend: float = 0.35) -> bpy.types.Object | None:
     scene = scene or bpy.context.scene
     parts = {p.name for p in doc.parts}
     arm_data = bpy.data.armatures.new(f"{gp_obj.name}.Rig")
@@ -84,24 +90,50 @@ def build_armature(doc: CharacterDoc, gp_obj: bpy.types.Object, mapping: Mapping
         log.warning("rig: no bones could be placed")
         return None
 
-    bind(gp_obj, arm, made)
-    log.info("rig: %d bones %s", len(made), made)
+    bind(gp_obj, arm, made, skinning=skinning, blend=blend)
+    log.info("rig: %d bones %s, %s skinning", len(made), made, skinning)
     return arm
 
 
-def bind(gp_obj: bpy.types.Object, arm: bpy.types.Object, bones: list[str]) -> None:
-    """Rigid-bind each part's layers (layer group == part == bone name)."""
+def _joints(arm: bpy.types.Object, bones: list[str]) -> list[tuple[str, str, np.ndarray, float]]:
+    """(parent bone, child bone, joint position, blend radius) for every parent-child pair."""
+    out = []
+    for name in bones:
+        b = arm.data.bones[name]
+        if b.parent is None or b.parent.name not in bones:
+            continue
+        out.append((b.parent.name, name, np.array(b.head_local), b.length))
+    return out
+
+
+def bind(gp_obj: bpy.types.Object, arm: bpy.types.Object, bones: list[str], skinning: str = "smooth",
+         blend: float = 0.35) -> None:
+    """Bind each part's layers (layer group == part == bone name), rigid or with smooth joints."""
+    if skinning not in ("rigid", "smooth"):
+        raise ValueError(f"unknown skinning {skinning!r}")
     gp = gp_obj.data
+    joints = _joints(arm, bones) if skinning == "smooth" else []
+    for b in bones:
+        if b not in gp_obj.vertex_groups:
+            gp_obj.vertex_groups.new(name=b)
     for layer in gp.layers:
         part = layer.parent_group.name if layer.parent_group else layer.name.split(".")[0]
         bone = part if part in bones else ("torso" if "torso" in bones else bones[0])
-        if bone not in gp_obj.vertex_groups:
-            gp_obj.vertex_groups.new(name=bone)
         for frame in layer.frames:
             d = frame.drawing
             n = len(d.attributes["position"].data)
-            if n:
+            if not n:
+                continue
+            if not joints or layer.name.endswith("caps"):  # caps stay rigid on the part behind the joint
                 d.set_vertex_weights(bone, list(range(n)), [1.0] * n)
+                continue
+            pos = np.empty(n * 3, np.float32)
+            d.attributes["position"].data.foreach_get("vector", pos)
+            # Layer/object transforms are identity at build time, so local == armature space.
+            for b, w in joint_weights(pos.reshape(-1, 3), bone, joints, blend).items():
+                idx = np.nonzero(w > 1e-4)[0]
+                if len(idx):
+                    d.set_vertex_weights(b, idx.tolist(), w[idx].tolist())
     mod = gp_obj.modifiers.new("Armature", "GREASE_PENCIL_ARMATURE")
     mod.object = arm
     gp_obj.parent = arm

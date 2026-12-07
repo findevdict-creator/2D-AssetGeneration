@@ -1,0 +1,6 @@
+# Optional: RTMW / RTMPose pose models (--pose-model rtmw|rtmpose, and the fallback of --pose-model auto).
+# Install WITHOUT dependencies so rtmlib doesn't pull in the GUI builds of OpenCV
+# (opencv-python / opencv-contrib-python need libGL); everything it needs is already in requirements.txt:
+#   pip install --no-deps -r requirements-pose.txt
+rtmlib==0.0.16
+tqdm

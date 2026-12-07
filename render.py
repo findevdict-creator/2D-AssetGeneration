@@ -20,11 +20,16 @@ log = logging.getLogger(__name__)
 ENGINES = {"eevee": "BLENDER_EEVEE", "workbench": "BLENDER_WORKBENCH", "cycles": "CYCLES"}
 
 
-def setup_camera(mapping: Mapping, resolution: int = 1024, margin: float = 1.08, scene=None) -> bpy.types.Object:
-    """Front orthographic camera framing the whole character."""
+def setup_camera(mapping: Mapping, resolution: int = 1024, margin: float = 1.08, scene=None,
+                 min_aspect: float = 0.0) -> bpy.types.Object:
+    """Front orthographic camera framing the whole character.
+
+    ``min_aspect`` (width / height) widens the frame of a tall character so that
+    animated limbs (arms raised sideways) stay in the picture.
+    """
     scene = scene or bpy.context.scene
-    world_w = mapping.width * mapping.scale
     world_h = mapping.height * mapping.scale
+    world_w = max(mapping.width * mapping.scale, world_h * min_aspect)
     cam_data = bpy.data.cameras.new("Camera")
     cam_data.type = "ORTHO"
     cam_data.ortho_scale = max(world_w, world_h) * margin
