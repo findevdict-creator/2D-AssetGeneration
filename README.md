@@ -141,6 +141,83 @@ Pixel coordinates (y down), sRGB colours in 0..1, widths in pixels. Parts are dr
 (legs, torso, head, arms); within a layer, later strokes are on top. Part names are also bone names:
 `head, torso, upper_arm.L/R, forearm.L/R, thigh.L/R, shin.L/R` (`body` when no pose is found).
 
+## 2D scenes
+
+`scene.py` builds whole shots: a scene image split into parallax layers, any number of characters
+and props placed in it, a moving camera and character animation. It lives in new modules and reuses
+the character pipeline for every asset.
+
+![scene image, estimated depth, layer bands](docs/scene_layers.jpg)
+
+*`scene.py split`: input, depth (here the model-free `gradient` prior), and the three layers.*
+
+![camera pan with parallax and a walking character](docs/scene_pan_walk.jpg)
+
+*Frames 1, 16, 32, 48 of `--camera pan` with a rigged character walking along a path: the near
+ground and tree slide further than the far mountains.*
+
+| Stage | Module | Needs bpy |
+|-------|--------|-----------|
+| Depth: Depth Anything V2 (ONNX, small/base/large), any HF depth model, or a model-free ground-plane prior | `depth.py` | no |
+| Layer separation: regions from SLIC superpixels or SAM 2.1 masks, grouped into depth bands, backdrop inpainted, each layer vectorized | `layering.py` | no |
+| Scene description: items (layer / character / prop), anchor, on-screen height, depth, flip, path, animation, camera | `scene_schema.py` | no |
+| Assembly + depth placement (multiplane camera) + camera motion | `scene_builder.py` | yes |
+| Character animations: idle, wave, walk, run, jump, nod, cheer, dance, flap | `animations.py` | yes |
+
+```bash
+# What can be selected (depth models, segmenters, inpainters, camera motions, animations) as JSON
+python scene.py models
+
+# Scene image -> layers + scene.json + layers_preview.png (no Blender)
+python scene.py split landscape.jpg --out-dir shot --layers 3 --depth-model depth-anything-v2-small --segmenter slic
+
+# ...and in one go: add a character walking from left to right, pan the camera, render
+python scene.py split landscape.jpg --out-dir shot \
+    --character hero.json,x=0.2,y=0.92,h=0.35,anim=walk,to=0.7:0.92 \
+    --prop rock.png,x=0.85,y=0.95,h=0.1,depth=-1 \
+    --camera pan --direction right --amount 0.2 --frames 96 \
+    --build shot/shot.blend --mp4 shot/shot.mp4
+
+# Rebuild an edited scene.json, with a different camera move
+python scene.py build shot/scene.json --camera dolly --direction in --amount 0.3 --mp4 shot/dolly.mp4
+
+# Assets only, no backdrop (transparent render)
+python scene.py assemble --out duo/scene.json --character a.json,x=0.3,anim=wave --character b.json,x=0.7,anim=dance,flip=1 --build duo/duo.blend
+```
+
+`--character` / `--prop` take `path[,key=value...]`: a `.json` path is a CharacterDoc, anything
+else an image that goes through the character pipeline. Keys: `x`, `y` (anchor of the feet, 0..1 of
+the frame), `h` (on-screen height, fraction of the frame), `depth` (world units behind the
+reference plane, negative = in front), `anim`, `flip=1`, `to=U:V` (walk there over the shot),
+`name`, `rig=0/1`. Characters with an animation are rigged automatically.
+
+**Models.** Every choice is an id from `scene.py models`, so a frontend can show the same list
+(each entry has `label`, `size_mb`, `license`, `note` and whether it is `available` here):
+
+- Depth (`--depth-model`): `depth-anything-v2-small` (default, Apache-2.0, ~100 MB, runs on
+  onnxruntime with no PyTorch), `-base` and `-large` (better edges, CC-BY-NC-4.0), `hf:<repo>` for any
+  `transformers` depth model (needs torch), and `gradient` (no model).
+- Regions (`--segmenter`): `slic` (default, no model), `sam2-tiny|small|base-plus|large` (SAM 2.1
+  automatic masks through `transformers`, needs torch), `none` (pure depth bands).
+- Backdrop fill (`--inpaint`): `telea` (default), `ns`, `none`.
+
+If a model can't be loaded (not installed, no network) the stage logs a warning and falls back to
+the model-free option; pass `--strict` to fail instead. ONNX weights download once into `$GP_PIPELINE_MODELS`.
+
+**Depth placement.** The perspective camera fits the reference plane exactly. An item `d` units
+behind it is scaled by `(D + d) / D` (with `D` the camera distance, set by `--lens`), so the still
+frame looks exactly like the source image, and a camera move gives true parallax. `--parallax`
+sets how far back the backdrop goes (in camera distances). With `fit_motion` (default) the
+camera crops in just enough that a pan or pull-back never shows past the backdrop's edge.
+
+**Camera** (`--camera`): `static`, `pan` (`left/right/up/down`, `--amount` = fraction of the frame),
+`dolly` (`in/out`, moves the camera: parallax), `zoom` (`in/out`, changes the lens: no parallax),
+`sway` (back-and-forth pan).
+
+Scene limitations: layers are flat cut-outs, so a big camera move shows their edges (the
+backdrop is inpainted, nearer layers are not); the walk is a front-view cycle, since characters are
+drawn facing the camera; and the model-free depth prior only knows "lower is nearer".
+
 ## Grease Pencil v3 notes (Blender 4.3+)
 
 The GP data model was rewritten in Blender 4.3 and changed again in 5.x. Things this code relies on:
