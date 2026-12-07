@@ -24,8 +24,35 @@ def client(tmp_path, monkeypatch):
 def test_options_come_from_the_cli(client):
     names = {c["name"]: c for c in client.get("/api/options").json()["choices"]}
     assert {"style", "bg", "vectorizer", "engine", "line_method"} <= set(names)
-    assert "rembg" in names["bg"]["choices"]
+    assert "rembg" in [o["id"] for o in names["bg"]["choices"]]
     assert names["style"]["default"] == "both"
+    flags = {f["name"]: f for f in client.get("/api/options").json()["flags"]}
+    assert flags["no_denoise"]["inverted"] and flags["no_denoise"]["label"] == "Denoise"
+    assert "rig" not in flags and "json_only" not in flags
+
+
+def test_inverted_flags(client):
+    png = ("hero.png", io.BytesIO(b"x"), "image/png")
+    client.post("/api/jobs", files={"image": png}, data={"no_denoise": "false", "no_outline": "true"})
+    job, src = client.submitted[0]
+    cmd = srv.build_command(job, src)
+    assert "--no-denoise" in cmd and "--no-outline" not in cmd
+
+
+def test_model_registry_labels(monkeypatch):
+    import sys
+    import types
+
+    fake = types.ModuleType("models")
+    fake.catalog = lambda: {"background": {"flag": "--bg", "label": "Background removal model", "default": "auto",
+                                           "choices": [{"id": "rembg", "label": "U2-Net", "description": "d",
+                                                        "download_mb": 176, "available": False}]}}
+    monkeypatch.setitem(sys.modules, "models", fake)
+    choices, _ = srv.discover_options()
+    bg = next(c for c in choices if c["name"] == "bg")
+    assert bg["label"] == "Background removal model" and bg["group"] == "models"
+    rembg = next(o for o in bg["choices"] if o["id"] == "rembg")
+    assert rembg["label"] == "U2-Net" and rembg["available"] is False and rembg["download_mb"] == 176
 
 
 def test_job_builds_cli_command(client):

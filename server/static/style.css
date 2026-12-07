@@ -41,3 +41,7 @@ pre { max-height: 300px; overflow: auto; font-size: .75rem; background: var(--bg
 #history { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
 #history li { padding: .3rem 0; border-top: 1px solid var(--line); cursor: pointer; }
 #history li:hover { color: var(--accent); }
+small.note { color: var(--muted); font-size: .78rem; line-height: 1.3; }
+label.check small.note { flex-basis: 100%; margin-left: 1.6rem; }
+label.check { flex-wrap: wrap; }
+option:disabled { color: var(--muted); }

@@ -27,34 +27,61 @@ const NICE = {
 };
 
 // Every pipeline option with a fixed set of choices comes from /api/options, which reads
-// main.py's CLI. Options the page doesn't place itself (new models) go under "Models".
+// main.py's CLI (and its model registry, when there is one). Options the page doesn't place
+// itself (new models) go under "Models"; extra on/off switches go under "Fine tuning".
 async function loadChoices() {
   const res = await fetch("/api/options");
   if (!res.ok) return;
-  const { choices } = await res.json();
+  const { choices, flags = [] } = await res.json();
   for (const c of choices) {
     let sel = form.querySelector(`select[name="${c.name}"]`);
     if (!sel) {
       const label = document.createElement("label");
-      label.title = c.help;
-      label.textContent = prettify(c);
+      label.append(c.label);
       sel = document.createElement("select");
       sel.name = c.name;
       label.append(sel);
       $("models").append(label);
     }
     sel.innerHTML = "";
-    for (const v of c.choices) {
-      const opt = new Option((NICE[c.name] || {})[v] || v, v, false, v === c.default);
+    for (const o of c.choices) {
+      let text = o.label !== o.id ? o.label : ((NICE[c.name] || {})[o.id] || o.id);
+      if (!o.available) text += " (not installed)";
+      const opt = new Option(text, o.id, false, o.id === c.default);
+      opt.disabled = !o.available;
+      opt.title = o.description || "";
+      opt.dataset.description = describe(o);
       sel.append(opt);
     }
-    if (c.help && !sel.parentElement.title) sel.parentElement.title = c.help;
+    if (c.help) sel.parentElement.title = c.help;
+    let note = sel.parentElement.querySelector("small.note");
+    if (!note) { note = document.createElement("small"); note.className = "note"; sel.after(note); }
+    const update = () => { note.textContent = sel.selectedOptions[0]?.dataset.description || ""; };
+    sel.addEventListener("change", update);
+    update();
+  }
+  const box = $("flags");
+  box.hidden = flags.length === 0;
+  for (const fl of flags) {
+    const label = document.createElement("label");
+    label.className = "check";
+    label.title = fl.help;
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.name = fl.name;
+    cb.checked = fl.inverted;  // "--no-x" shows as an "X" box, ticked by default
+    label.append(cb, " " + fl.label);
+    // An inverted flag's help describes turning the feature off, so keep it as a tooltip only.
+    if (fl.help && !fl.inverted) { const n = document.createElement("small"); n.className = "note"; n.textContent = fl.help; label.append(n); }
+    box.append(label);
   }
 }
 
-function prettify(c) {
-  const words = c.name.replace(/_/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+function describe(o) {
+  const parts = [];
+  if (o.description) parts.push(o.description);
+  if (o.download_mb) parts.push(`${o.download_mb} MB download on first use.`);
+  return parts.join(" ");
 }
 
 // Rig is required by the animation; skipping Blender disables the Blender-only options.

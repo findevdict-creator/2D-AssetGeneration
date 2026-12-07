@@ -23,22 +23,28 @@ ENV PYTHONUNBUFFERED=1 \
     GP_DATA_DIR=/data/jobs
 
 WORKDIR /app
-COPY requirements.txt requirements-server.txt ./
-RUN pip install -r requirements.txt -r requirements-server.txt
+COPY requirements*.txt ./
+# POSE_EXTRAS=1 also installs the optional pose models (RTMW / RTMPose via rtmlib) when the
+# pipeline ships requirements-pose.txt; --no-deps keeps the headless OpenCV build.
+ARG POSE_EXTRAS=1
+RUN pip install -r requirements.txt -r requirements-server.txt \
+    && if [ "$POSE_EXTRAS" = "1" ] && [ -f requirements-pose.txt ]; then pip install --no-deps -r requirements-pose.txt; fi
 
-# Bake the MediaPipe pose model and rembg's U²-Net into the image so the first job doesn't
-# download them (and the container works offline). Build with --build-arg PRELOAD_MODELS=0 to skip.
+# Bake the models the default options use into the image, so the first job doesn't download
+# them and the container works offline: docker/warmup.py runs stages 1-4 once on a drawn
+# figure. Only the pipeline modules are copied first, so editing the web UI keeps this layer
+# cached. Build with --build-arg PRELOAD_MODELS=0 to skip (models then download on first use).
+# The warm-up runs as the runtime user, so caches that live in $HOME (not only /models) are
+# where the server will look for them.
+RUN useradd --create-home --uid 1000 gp && mkdir -p /data/jobs /models && chown -R gp:gp /data /models
+USER gp
 ARG PRELOAD_MODELS=1
-COPY analyze.py ./
-RUN if [ "$PRELOAD_MODELS" = "1" ]; then \
-        python -c "import analyze; print(analyze._model_path('full'))" && \
-        python -c "from rembg import new_session; new_session('u2net')" ; \
-    fi
+COPY *.py ./
+COPY docker/warmup.py docker/
+RUN if [ "$PRELOAD_MODELS" = "1" ]; then python docker/warmup.py; fi
 
 COPY . .
 
-RUN useradd --create-home --uid 1000 gp && mkdir -p /data/jobs /models && chown -R gp:gp /data /models
-USER gp
 VOLUME ["/data"]
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

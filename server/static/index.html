@@ -41,7 +41,7 @@
 
     <fieldset id="models">
       <legend>Models</legend>
-      <label>Background removal
+      <label>Background removal method
         <select name="bg" data-choice></select>
       </label>
       <label>Fill vectorizer
@@ -68,6 +68,10 @@
       </label>
       <label class="check"><input type="checkbox" name="opaque"> White background</label>
       <label class="check"><input type="checkbox" name="json_only"> Preview only (skip Blender)</label>
+    </fieldset>
+
+    <fieldset id="flags" hidden>
+      <legend>Fine tuning</legend>
     </fieldset>
 
     <button type="submit" id="go">Generate</button>

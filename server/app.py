@@ -102,6 +102,7 @@ def build_command(job: Job, image: Path) -> list[str]:
     ]
     for name, val in o["choices"].items():
         cmd += [_CHOICES[name]["flag"], val]
+    cmd += [_FLAGS[name]["flag"] for name in o.get("flags", [])]
     if o["parts"]:
         cmd += ["--parts-preview", str(d / "parts.png")]
     else:
@@ -164,34 +165,85 @@ def health() -> dict:
     return {"ok": True, "queued": sum(j.status == "queued" for j in _jobs.values())}
 
 
-def choice_options() -> list[dict]:
-    """Every CLI option with ``choices`` (models, methods, engines...), read from main.py's parser
-    so new model options appear in the UI as soon as the pipeline gains them."""
+# Boolean CLI flags the page places itself (or that make no sense in the UI). Every other
+# store_true flag in main.py shows up as a checkbox under "Fine tuning".
+OWN_FLAGS = {"json_only", "no_parts", "rig", "animate", "opaque", "verbose", "list_models", "help"}
+
+
+def _catalog() -> dict:
+    """models.catalog() keyed by CLI flag, when the pipeline has a model registry (labels,
+    descriptions, download size, whether each model can run in this install)."""
+    try:
+        import models
+    except ImportError:
+        return {}
+    try:
+        return {stage["flag"]: {**stage, "id": sid} for sid, stage in models.catalog().items()}
+    except Exception:  # a broken registry must not take the UI down
+        return {}
+
+
+def _humanize(name: str) -> str:
+    return name.replace("_", " ").capitalize()
+
+
+def discover_options() -> tuple[list[dict], list[dict]]:
+    """Read main.py's parser: every option with ``choices`` becomes a picker and every extra
+    on/off flag a checkbox, so new models and switches appear in the UI with no frontend change."""
     import main  # stdlib-only at import time
 
-    out = []
+    catalog = _catalog()
+    choices, flags = [], []
     for group in main.build_parser()._action_groups:
         for act in group._group_actions:
-            if act.choices and act.option_strings:
-                out.append({
+            if not act.option_strings:
+                continue
+            flag = act.option_strings[-1]
+            if act.choices:
+                stage = catalog.get(flag, {})
+                info = {c["id"]: c for c in stage.get("choices", [])}
+                choices.append({
                     "name": act.dest,
-                    "flag": act.option_strings[-1],
-                    "choices": [str(c) for c in act.choices],
-                    "default": None if act.default is None else str(act.default),
+                    "flag": flag,
+                    "label": stage.get("label") or _humanize(act.dest),
                     "help": act.help or "",
-                    "group": group.title,
+                    "group": "models" if stage else group.title,
+                    "default": None if act.default is None else str(act.default),
+                    "choices": [
+                        {
+                            "id": str(c),
+                            "label": info.get(str(c), {}).get("label", str(c)),
+                            "description": info.get(str(c), {}).get("description", ""),
+                            "download_mb": info.get(str(c), {}).get("download_mb", 0),
+                            "available": info.get(str(c), {}).get("available", True),
+                        }
+                        for c in act.choices
+                    ],
                 })
-    return out
+            elif act.nargs == 0 and act.const is True and act.dest not in OWN_FLAGS:
+                negated = act.dest.startswith("no_")
+                flags.append({
+                    "name": act.dest,
+                    "flag": flag,
+                    # "--no-defringe" is shown as a "Defringe" box that is ticked by default.
+                    "label": _humanize(act.dest[3:] if negated else act.dest),
+                    "help": act.help or "",
+                    "inverted": negated,
+                })
+    return choices, flags
 
 
-_CHOICES = {c["name"]: c for c in choice_options()}
+_CHOICES, _FLAGS = ({c["name"]: c for c in lst} for lst in discover_options())
 # The UI defaults to fills + lines rather than the CLI's line-art default.
 UI_DEFAULTS = {"style": "both"}
 
 
 @app.get("/api/options")
 def options() -> dict:
-    return {"choices": [{**c, "default": UI_DEFAULTS.get(c["name"], c["default"])} for c in _CHOICES.values()]}
+    return {
+        "choices": [{**c, "default": UI_DEFAULTS.get(c["name"], c["default"])} for c in _CHOICES.values()],
+        "flags": list(_FLAGS.values()),
+    }
 
 
 def _bool(v: str | None, default: bool) -> bool:
@@ -227,12 +279,20 @@ async def create_job(request: Request) -> dict:
         val = form.get(name) or UI_DEFAULTS.get(name) or c["default"]
         if val is None:
             continue
-        if val not in c["choices"]:
-            raise HTTPException(422, f"{name} must be one of {c['choices']}")
+        ids = [o["id"] for o in c["choices"]]
+        if val not in ids:
+            raise HTTPException(422, f"{name} must be one of {ids}")
         choices[name] = val
+    # Checkbox value is the flag's meaning in the UI: for an inverted "--no-x" flag, unticked = pass it.
+    flags = []
+    for name, fl in _FLAGS.items():
+        ticked = _bool(form.get(name), fl["inverted"])
+        if ticked != fl["inverted"]:
+            flags.append(name)
     animate = _bool(form.get("animate"), False)
     options = dict(
         choices=choices,
+        flags=flags,
         colors=_num(form, "colors", int, 8, 2, 32),
         line_width=_num(form, "line_width", float, 2.0, 0.1, 20),
         resolution=_num(form, "resolution", int, 1024, 128, 4096),

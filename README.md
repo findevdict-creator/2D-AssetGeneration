@@ -91,9 +91,12 @@ docker build -t gp-pipeline .
 docker run --rm -p 8000:8000 -v gp-data:/data gp-pipeline     # open http://localhost:8000
 ```
 
-The image is `python:3.13-slim-bookworm` + Mesa (EEVEE/Workbench render on the CPU, no GPU needed),
-with the MediaPipe pose model and rembg's U²-Net baked in (`--build-arg PRELOAD_MODELS=0` to skip and
-download on first use). The CLI works in the same image:
+The image is `python:3.13-slim-bookworm` + Mesa (EEVEE/Workbench render on the CPU, no GPU needed).
+At build time `docker/warmup.py` runs stages 1-4 once with the default options, so whatever models
+the defaults use are baked in and the container works offline; other models download on first use
+(mount a volume on `/models` to keep them). Build args: `PRELOAD_MODELS=0` skips the warm-up,
+`POSE_EXTRAS=0` skips the optional pose models in `requirements-pose.txt` when that file exists.
+The CLI works in the same image:
 
 ```bash
 docker run --rm -v "$PWD:/work" -w /work gp-pipeline python /app/main.py hero.png --style both --png hero_render.png
@@ -105,9 +108,12 @@ Without Docker: `pip install -r requirements.txt -r requirements-server.txt`, th
 How it works:
 
 - **Model and method pickers come from the CLI.** `GET /api/options` reads `main.build_parser()`;
-  every option declared with `choices=[...]` becomes a dropdown. Options the page doesn't already
-  place (for example a new `--pose-model`) are added under **Models** automatically, with the
-  argparse `help` text as the tooltip. Adding a model to the pipeline needs no frontend change.
+  every option declared with `choices=[...]` becomes a dropdown, and options the page doesn't already
+  place (for example `--pose-model`) are added under **Models** automatically. When a `models.py`
+  registry exists, its `catalog()` supplies the labels, descriptions, download sizes and whether each
+  model is installed (missing ones are shown greyed out). Every other on/off flag (`store_true`)
+  becomes a checkbox under **Fine tuning**; a `--no-x` flag shows as an "X" box ticked by default.
+  Adding a model or switch to the pipeline needs no frontend change.
 - Each job runs `main.py` in its own subprocess (bpy is one global scene per process), one job at a time.
 - API: `POST /api/jobs` (multipart: `image` + option fields), `GET /api/jobs/{id}` (status, log, outputs),
   `GET /api/jobs/{id}/files/{name}`, `GET /api/jobs`, `GET /api/options`, `GET /api/health`.
