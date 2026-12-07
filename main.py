@@ -20,7 +20,9 @@ from pathlib import Path
 log = logging.getLogger("gp_pipeline")
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI definition. The web server reads it too, so every option with ``choices``
+    (models, methods, engines...) shows up as a picker in the UI without extra code."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("input", nargs="?", help="input image (png/jpg/webp...)")
     p.add_argument("--from-json", help="skip stages 1-4 and build from an existing CharacterDoc JSON")
@@ -64,6 +66,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     g.add_argument("--opaque", action="store_true", help="white background instead of transparent PNG")
 
     p.add_argument("-v", "--verbose", action="store_true")
+    return p
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    p = build_parser()
     a = p.parse_args(argv)
     if not a.input and not a.from_json:
         p.error("give an input image or --from-json")

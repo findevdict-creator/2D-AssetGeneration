@@ -1,0 +1,4 @@
+# Web UI / HTTP backend (server/app.py), on top of requirements.txt
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
