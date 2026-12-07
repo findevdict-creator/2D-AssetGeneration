@@ -1,0 +1,61 @@
+"""Web backend: option discovery, validation and the CLI command it builds (no pipeline run)."""
+
+import io
+
+import pytest
+
+fastapi = pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server import app as srv  # noqa: E402
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "DATA_DIR", tmp_path)
+    submitted = []
+    monkeypatch.setattr(srv._pool, "submit", lambda fn, job, src: submitted.append((job, src)))
+    c = TestClient(srv.app)
+    c.submitted = submitted
+    return c
+
+
+def test_options_come_from_the_cli(client):
+    names = {c["name"]: c for c in client.get("/api/options").json()["choices"]}
+    assert {"style", "bg", "vectorizer", "engine", "line_method"} <= set(names)
+    assert "rembg" in names["bg"]["choices"]
+    assert names["style"]["default"] == "both"
+
+
+def test_job_builds_cli_command(client):
+    r = client.post(
+        "/api/jobs",
+        files={"image": ("hero.png", io.BytesIO(b"\x89PNG fake"), "image/png")},
+        data={"bg": "threshold", "vectorizer": "vtracer", "colors": "12", "animate": "true", "engine": "workbench"},
+    )
+    assert r.status_code == 200, r.text
+    job, src = client.submitted[0]
+    assert src.read_bytes() == b"\x89PNG fake"
+    cmd = srv.build_command(job, src)
+    joined = " ".join(cmd)
+    for part in ["--bg threshold", "--vectorizer vtracer", "--colors 12", "--engine workbench", "--style both"]:
+        assert part in joined
+    assert "--mp4" in cmd and job.options["rig"]
+
+
+def test_rejects_unknown_choice_and_bad_file(client):
+    png = ("hero.png", io.BytesIO(b"x"), "image/png")
+    assert client.post("/api/jobs", files={"image": png}, data={"bg": "magic"}).status_code == 422
+    assert client.post("/api/jobs", files={"image": ("a.exe", io.BytesIO(b"x"))}).status_code == 400
+    png = ("hero.png", io.BytesIO(b"x"), "image/png")
+    assert client.post("/api/jobs", files={"image": png}, data={"colors": "999"}).status_code == 422
+
+
+def test_file_route_only_serves_known_outputs(client):
+    r = client.post("/api/jobs", files={"image": ("hero.png", io.BytesIO(b"x"), "image/png")})
+    jid = r.json()["id"]
+    assert client.get(f"/api/jobs/{jid}/files/..%2Finput.png").status_code == 404
+    assert client.get(f"/api/jobs/{jid}/files/render.png").status_code == 404
+    (srv._jobs[jid].dir / "render.png").write_bytes(b"png")
+    assert client.get(f"/api/jobs/{jid}/files/render.png").content == b"png"

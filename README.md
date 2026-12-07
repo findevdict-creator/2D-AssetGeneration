@@ -45,7 +45,7 @@ pip install -r requirements.txt          # requirements-dev.txt adds pytest
 Headless Linux (servers, CI, containers): rendering needs EGL. Install Mesa and it renders on the CPU:
 
 ```bash
-sudo apt-get install libegl1 libegl-mesa0 libgl1-mesa-dri
+sudo apt-get install libegl1 libegl-mesa0 libgl1-mesa-dri libgles2   # libgles2: MediaPipe
 ```
 
 Building the `.blend` works without them; only `--png` / `--mp4` need a GPU context.
@@ -79,6 +79,41 @@ Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny L
 `--epsilon` (simplification, px), `--smooth` (Chaikin iterations), `--line-width`,
 `--min-area`, `--vectorizer vtracer`, `--height` (Blender units), `--engine {eevee,workbench,cycles}`,
 `--resolution`, `--opaque`. Run `python main.py -h` for the full list.
+
+## Web UI and Docker
+
+A small web app (`server/`: FastAPI backend + plain HTML/JS, no build step) wraps the CLI:
+upload an image, pick the style, colours, models, rig/animation and render options, then preview
+and download the render PNG, MP4, `.blend`, JSON and debug previews.
+
+```bash
+docker build -t gp-pipeline .
+docker run --rm -p 8000:8000 -v gp-data:/data gp-pipeline     # open http://localhost:8000
+```
+
+The image is `python:3.13-slim-bookworm` + Mesa (EEVEE/Workbench render on the CPU, no GPU needed),
+with the MediaPipe pose model and rembg's U²-Net baked in (`--build-arg PRELOAD_MODELS=0` to skip and
+download on first use). The CLI works in the same image:
+
+```bash
+docker run --rm -v "$PWD:/work" -w /work gp-pipeline python /app/main.py hero.png --style both --png hero_render.png
+```
+
+Without Docker: `pip install -r requirements.txt -r requirements-server.txt`, then
+`uvicorn server.app:app --port 8000`.
+
+How it works:
+
+- **Model and method pickers come from the CLI.** `GET /api/options` reads `main.build_parser()`;
+  every option declared with `choices=[...]` becomes a dropdown. Options the page doesn't already
+  place (for example a new `--pose-model`) are added under **Models** automatically, with the
+  argparse `help` text as the tooltip. Adding a model to the pipeline needs no frontend change.
+- Each job runs `main.py` in its own subprocess (bpy is one global scene per process), one job at a time.
+- API: `POST /api/jobs` (multipart: `image` + option fields), `GET /api/jobs/{id}` (status, log, outputs),
+  `GET /api/jobs/{id}/files/{name}`, `GET /api/jobs`, `GET /api/options`, `GET /api/health`.
+- Jobs are kept in memory; their files live in `/data/jobs`. Settings (env vars): `GP_MAX_JOBS` (1),
+  `GP_KEEP_JOBS` (50 newest kept), `GP_JOB_TIMEOUT` (1800 s), `GP_MAX_UPLOAD_MB` (25), `GP_DATA_DIR`.
+- There is no authentication: run it on your machine or behind your own auth/proxy.
 
 ## Intermediate JSON
 

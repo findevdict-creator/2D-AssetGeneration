@@ -1,0 +1,160 @@
+const $ = (id) => document.getElementById(id);
+const form = $("form"), fileInput = $("file"), drop = $("drop");
+let pollTimer = null;
+
+function showFile(file) {
+  if (!file) return;
+  $("thumb").src = URL.createObjectURL(file);
+  $("thumb").hidden = false;
+  $("drop-text").textContent = file.name;
+}
+fileInput.addEventListener("change", () => showFile(fileInput.files[0]));
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault(); drop.classList.remove("over");
+  if (e.dataTransfer.files.length) { fileInput.files = e.dataTransfer.files; showFile(fileInput.files[0]); }
+});
+
+// Friendly names for known values; anything else shows as the pipeline names it.
+const NICE = {
+  style: { both: "Fills and lines", lineart: "Line art only", fill: "Fills only" },
+  line_method: { canny: "Edges (photos, any image)", dark: "Ink tracing (inked drawings)" },
+  line_color: { fixed: "Fixed dark ink", sample: "Sampled from the image" },
+  vectorizer: { builtin: "Built-in (k-means)", vtracer: "vtracer" },
+  bg: { auto: "Auto", rembg: "rembg (U²-Net)", threshold: "Border colour threshold", alpha: "Use image alpha", none: "None" },
+  engine: { eevee: "EEVEE", workbench: "Workbench (fast)", cycles: "Cycles" },
+};
+
+// Every pipeline option with a fixed set of choices comes from /api/options, which reads
+// main.py's CLI. Options the page doesn't place itself (new models) go under "Models".
+async function loadChoices() {
+  const res = await fetch("/api/options");
+  if (!res.ok) return;
+  const { choices } = await res.json();
+  for (const c of choices) {
+    let sel = form.querySelector(`select[name="${c.name}"]`);
+    if (!sel) {
+      const label = document.createElement("label");
+      label.title = c.help;
+      label.textContent = prettify(c);
+      sel = document.createElement("select");
+      sel.name = c.name;
+      label.append(sel);
+      $("models").append(label);
+    }
+    sel.innerHTML = "";
+    for (const v of c.choices) {
+      const opt = new Option((NICE[c.name] || {})[v] || v, v, false, v === c.default);
+      sel.append(opt);
+    }
+    if (c.help && !sel.parentElement.title) sel.parentElement.title = c.help;
+  }
+}
+
+function prettify(c) {
+  const words = c.name.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// Rig is required by the animation; skipping Blender disables the Blender-only options.
+const f = form.elements;
+f.animate.addEventListener("change", () => { if (f.animate.checked) f.rig.checked = true; });
+f.rig.addEventListener("change", () => { if (!f.rig.checked) f.animate.checked = false; });
+f.json_only.addEventListener("change", () => {
+  for (const n of ["rig", "animate", "render", "resolution", "opaque"]) f[n].disabled = f.json_only.checked;
+});
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!fileInput.files.length) { alertStatus("failed", "Choose an image first."); return; }
+  const body = new FormData();
+  body.append("image", fileInput.files[0]);
+  for (const el of form.elements) {
+    if (!el.name || el.name === "image") continue;
+    if (el.type === "checkbox") body.append(el.name, el.checked && !el.disabled ? "true" : "false");
+    else body.append(el.name, el.value);
+  }
+  $("go").disabled = true;
+  try {
+    const res = await fetch("/api/jobs", { method: "POST", body });
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+    location.hash = data.id;
+    watch(data.id);
+  } catch (err) {
+    alertStatus("failed", "Could not start: " + err.message);
+    $("go").disabled = false;
+  }
+});
+
+function alertStatus(cls, text) {
+  const s = $("status");
+  s.className = "status " + cls;
+  s.textContent = text;
+}
+
+function watch(id) {
+  clearTimeout(pollTimer);
+  const tick = async () => {
+    const res = await fetch(`/api/jobs/${id}`);
+    if (!res.ok) { alertStatus("failed", "Job not found (the server may have restarted)."); $("go").disabled = false; return; }
+    const job = await res.json();
+    render(job);
+    if (job.status === "queued" || job.status === "running") pollTimer = setTimeout(tick, 1000);
+    else { $("go").disabled = false; loadHistory(); }
+  };
+  tick();
+}
+
+function render(job) {
+  const label = { queued: "Queued", running: "Running", done: "Done", failed: "Failed" }[job.status];
+  alertStatus(job.status, `${label}${job.elapsed ? ` (${job.elapsed}s)` : ""}${job.error ? ": " + job.error : ""}`);
+  const log = $("log");
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  log.textContent = job.log.join("\n");
+  if (atBottom) log.scrollTop = log.scrollHeight;
+  if (job.status === "failed") $("log-box").open = true;
+
+  const out = $("outputs");
+  out.innerHTML = "";
+  for (const o of job.outputs) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const media = document.createElement("div");
+    media.className = "media";
+    const bust = `?t=${job.elapsed}`;
+    if (o.name.endsWith(".png")) {
+      const img = document.createElement("img"); img.src = o.url + bust; img.alt = o.label; media.append(img);
+    } else if (o.name.endsWith(".mp4")) {
+      const v = document.createElement("video"); v.src = o.url + bust; v.controls = v.loop = v.muted = v.autoplay = true; v.playsInline = true; media.append(v);
+    } else {
+      media.classList.add("file"); media.textContent = o.name.split(".").pop().toUpperCase();
+    }
+    const foot = document.createElement("footer");
+    foot.innerHTML = `<span>${o.label} <small>(${fmtSize(o.size)})</small></span><a href="${o.url}?download=true" download>Download</a>`;
+    card.append(media, foot);
+    out.append(card);
+  }
+}
+
+function fmtSize(n) {
+  return n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+}
+
+async function loadHistory() {
+  const res = await fetch("/api/jobs");
+  if (!res.ok) return;
+  const ul = $("history");
+  ul.innerHTML = "";
+  for (const j of await res.json()) {
+    const li = document.createElement("li");
+    li.textContent = `${new Date(j.created * 1000).toLocaleTimeString()} · ${(j.options.choices || {}).style || ""} · ${j.status}`;
+    li.onclick = () => { location.hash = j.id; watch(j.id); };
+    ul.append(li);
+  }
+}
+
+loadChoices();
+loadHistory();
+if (location.hash.length > 1) watch(location.hash.slice(1));
