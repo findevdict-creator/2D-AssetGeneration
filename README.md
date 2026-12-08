@@ -128,7 +128,7 @@ Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny L
 ## Web UI and Docker
 
 A small web app (`server/`: FastAPI backend + plain HTML/JS, no build step) wraps the CLI:
-upload an image, pick the style, colours, models, rig/animation and render options, then preview
+upload an image, pick the style, colours, detail (working size, simplification, smoothing, smallest region, with presets), models, rig/animation and render options, then preview
 and download the render PNG, MP4, `.blend`, JSON and debug previews.
 
 ```bash

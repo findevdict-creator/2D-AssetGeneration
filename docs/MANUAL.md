@@ -371,10 +371,15 @@ in a subprocess, so every control below maps to a CLI option.
 |---------|---------|-----------|------------|-----------------|
 | (top) | Image drop zone | `input` | | png, jpg, jpeg, webp, bmp, tif, tiff; max 25 MB |
 | Drawing | Style | `--style` | **Fills and lines** (`both`) | lineart / fill / both |
-| Drawing | Colors | `--colors` | **8** | slider 2 to 24 (API accepts 2 to 32) |
+| Drawing | Colors | `--colors` | **8** | slider 2 to 32 |
 | Drawing | Line method | `--line-method` | XDoG | all of 3.4 |
 | Drawing | Line colour | `--line-color` | Fixed dark ink | fixed / sample |
 | Drawing | Line width (px) | `--line-width` | 2 | 0.5 to 20, step 0.5 (API: 0.1 to 20) |
+| Detail | Preset | sets the fields below plus Line width and Colors | Default | Default (1024 / 1 / 1 / 30, width 2, 8 colours), High detail (2048 / 0.5 / 2 / 60, width 4, 20 colours), Light and fast (768 / 1.5 / 1 / 20, width 1.5, 8 colours); editing a field switches to Custom |
+| Detail | Working size (long side, px) | `--max-size` | 1024 | 256 to 4096 |
+| Detail | Simplification (epsilon, px) | `--epsilon` | 1 | 0 to 5 |
+| Detail | Smoothing passes | `--smooth` | 1 | 0 to 4 |
+| Detail | Smallest fill region (px²) | `--min-area` | 30 | 0 to 5000 |
 | Models | Background removal method | `--bg` | Auto | all of `--bg` |
 | Models | Fill vectorizer | `--vectorizer` | Built-in | builtin / vtracer |
 | Models | Background removal model | `--bg-model` | IS-Net anime | all of 3.1 |
@@ -400,7 +405,7 @@ The **Models** and **Fine tuning** sections are generated from `main.py`'s parse
 out, with their description and download size underneath) and any on/off flag becomes a checkbox.
 Adding a model to `models.py` needs no frontend change.
 
-Not in the UI (CLI only): `--max-size`, `--epsilon`, `--smooth`, `--min-area`, `--canny`,
+Not in the UI (CLI only): `--canny`,
 `--height`, `--name`, `--from-json`, and the whole `scene.py`. Every job always writes
 `character.json` and `preview.png`, plus `parts.png` when parts are on.
 
@@ -409,7 +414,7 @@ Vector preview (`preview.png`), Body parts (`parts.png`), Blender file (`charact
 Intermediate JSON (`character.json`). The log is under "Log"; recent jobs are listed below and can be reopened.
 
 HTTP API: `POST /api/jobs` (multipart: `image` plus the field names above, such as `style`,
-`colors`, `line_width`, `resolution`, `parts`, `rig`, `animate`, `render`, `opaque`, `json_only`,
+`colors`, `line_width`, `max_size`, `epsilon`, `smooth`, `min_area`, `resolution`, `parts`, `rig`, `animate`, `render`, `opaque`, `json_only`,
 any model `dest` such as `bg_model`, and any flag `dest` such as `no_outline`),
 `GET /api/jobs/{id}`, `GET /api/jobs/{id}/files/{name}[?download=true]`, `GET /api/jobs/{id}/input`,
 `GET /api/jobs`, `GET /api/options`, `GET /api/health`.
@@ -544,10 +549,10 @@ strokes. Point thickness can be raised with a **Thickness** modifier.
 
 | Goal | Options |
 |------|---------|
-| Default (balanced) | `--max-size 1024 --epsilon 1.0 --smooth 1 --colors 12` |
-| High detail | upscaled input >= 2048 px, `--max-size 2048 --epsilon 0.5 --smooth 2 --line-width 4 --colors 20 --min-area 60 --resolution 2048` |
+| Default (balanced; UI preset "Default") | `--max-size 1024 --epsilon 1.0 --smooth 1 --colors 12` |
+| High detail (UI preset "High detail") | upscaled input >= 2048 px, `--max-size 2048 --epsilon 0.5 --smooth 2 --line-width 4 --colors 20 --min-area 60 --resolution 2048` |
 | Maximum fills fidelity | the above with `--vectorizer vtracer --colors 24` |
-| Light and fast (many characters in a scene) | `--max-size 768 --epsilon 1.5 --colors 8` |
+| Light and fast (many characters in a scene; UI preset "Light and fast", with `--min-area 20`) | `--max-size 768 --epsilon 1.5 --colors 8` |
 
 For scene items built from images, put the same values in the item's `pipeline` dict in
 `scene.json`, e.g. `"pipeline": {"max_size": 2048, "epsilon": 0.5, "smooth": 2, "line_width": 4, "n_colors": 20, "min_area": 60}`
