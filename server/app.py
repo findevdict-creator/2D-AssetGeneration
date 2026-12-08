@@ -112,6 +112,8 @@ def build_command(job: Job, image: Path) -> list[str]:
     cmd = [
         sys.executable, str(ROOT / "main.py"), str(image),
         "--colors", str(o["colors"]), "--line-width", str(o["line_width"]),
+        "--max-size", str(o["max_size"]), "--epsilon", str(o["epsilon"]),
+        "--smooth", str(o["smooth"]), "--min-area", str(o["min_area"]),
         "--json", str(d / "character.json"), "--preview", str(d / "preview.png"),
     ]
     for name, val in o["choices"].items():
@@ -419,6 +421,11 @@ async def create_job(request: Request) -> dict:
         flags=flags,
         colors=_num(form, "colors", int, 8, 2, 32),
         line_width=_num(form, "line_width", float, 2.0, 0.1, 20),
+        # Detail: working image size and stroke simplification (see docs/MANUAL.md, section 9).
+        max_size=_num(form, "max_size", int, 1024, 256, 4096),
+        epsilon=_num(form, "epsilon", float, 1.0, 0.0, 5.0),
+        smooth=_num(form, "smooth", int, 1, 0, 4),
+        min_area=_num(form, "min_area", float, 30.0, 0.0, 5000.0),
         resolution=_num(form, "resolution", int, 1024, 128, 4096),
         parts=_bool(form.get("parts"), True),
         rig=_bool(form.get("rig"), False) or animate,

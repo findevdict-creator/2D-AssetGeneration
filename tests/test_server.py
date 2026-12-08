@@ -116,3 +116,22 @@ def test_3d_options_and_command(client):
     bad = client.post("/api/jobs", files={"image": ("f.png", io.BytesIO(b"x"), "image/png")},
                       data={"pipeline": "3d", "mesh_model": "magic"})
     assert bad.status_code == 422
+
+
+def test_detail_options(client):
+    png = ("hero.png", io.BytesIO(b"x"), "image/png")
+    data = {"max_size": "2048", "epsilon": "0.5", "smooth": "2", "min_area": "60"}
+    assert client.post("/api/jobs", files={"image": png}, data=data).status_code == 200
+    job, src = client.submitted[0]
+    joined = " ".join(srv.build_command(job, src))
+    for part in ["--max-size 2048", "--epsilon 0.5", "--smooth 2", "--min-area 60.0"]:
+        assert part in joined
+    # Defaults match the CLI's when the fields are left out.
+    png = ("hero.png", io.BytesIO(b"x"), "image/png")
+    client.post("/api/jobs", files={"image": png})
+    joined = " ".join(srv.build_command(*client.submitted[1]))
+    for part in ["--max-size 1024", "--epsilon 1.0", "--smooth 1", "--min-area 30.0"]:
+        assert part in joined
+    for bad in ({"max_size": "99999"}, {"epsilon": "-1"}, {"smooth": "1.5"}):
+        png = ("hero.png", io.BytesIO(b"x"), "image/png")
+        assert client.post("/api/jobs", files={"image": png}, data=bad).status_code == 422

@@ -30,7 +30,7 @@
         <select name="style" data-choice></select>
       </label>
       <label>Colors <output id="colors-out">8</output>
-        <input type="range" name="colors" min="2" max="24" value="8" oninput="document.getElementById('colors-out').value=this.value">
+        <input type="range" name="colors" min="2" max="32" value="8" oninput="document.getElementById('colors-out').value=this.value">
       </label>
       <label>Line method
         <select name="line_method" data-choice></select>
@@ -40,6 +40,35 @@
       </label>
       <label>Line width (px)
         <input type="number" name="line_width" value="2" min="0.5" max="20" step="0.5">
+      </label>
+    </fieldset>
+
+    <fieldset id="detail" data-pipeline="2d">
+      <legend>Detail</legend>
+      <label>Preset
+        <select id="detail-preset">
+          <option value="default">Default (balanced)</option>
+          <option value="high">High detail</option>
+          <option value="light">Light and fast</option>
+          <option value="custom">Custom</option>
+        </select>
+        <small class="note">High detail needs a large input image: the pipeline never upscales.</small>
+      </label>
+      <label>Working size (long side, px)
+        <input type="number" name="max_size" value="1024" min="256" max="4096" step="128">
+        <small class="note">Image size the strokes are traced at. Bigger = more detail, slower.</small>
+      </label>
+      <label>Simplification (epsilon, px)
+        <input type="number" name="epsilon" value="1" min="0" max="5" step="0.1">
+        <small class="note">Lower keeps more points per stroke. 0 = no simplification.</small>
+      </label>
+      <label>Smoothing passes
+        <input type="number" name="smooth" value="1" min="0" max="4" step="1">
+        <small class="note">Rounder curves, about 2x points per pass; rounds sharp corners.</small>
+      </label>
+      <label>Smallest fill region (px²)
+        <input type="number" name="min_area" value="30" min="0" max="5000" step="5">
+        <small class="note">Lower keeps small details; raise it with the working size to avoid specks.</small>
       </label>
     </fieldset>
 
