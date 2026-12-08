@@ -92,6 +92,23 @@ f.json_only.addEventListener("change", () => {
   for (const n of ["rig", "animate", "render", "resolution", "opaque"]) f[n].disabled = f.json_only.checked;
 });
 
+// Detail presets (docs/MANUAL.md, section 9). Pixel-based values scale with the working size.
+const PRESETS = {
+  default: { max_size: 1024, epsilon: 1, smooth: 1, min_area: 30, line_width: 2, colors: 8 },
+  high: { max_size: 2048, epsilon: 0.5, smooth: 2, min_area: 60, line_width: 4, colors: 20 },
+  light: { max_size: 768, epsilon: 1.5, smooth: 1, min_area: 20, line_width: 1.5, colors: 8 },
+};
+const presetSel = $("detail-preset");
+presetSel.addEventListener("change", () => {
+  const p = PRESETS[presetSel.value];
+  if (!p) return;
+  for (const [k, v] of Object.entries(p)) f[k].value = v;
+  $("colors-out").value = f.colors.value;
+});
+for (const n of ["max_size", "epsilon", "smooth", "min_area"]) {
+  f[n].addEventListener("input", () => { presetSel.value = "custom"; });
+}
+
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!fileInput.files.length) { alertStatus("failed", "Choose an image first."); return; }
