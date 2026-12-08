@@ -20,3 +20,6 @@ vtracer==1.0.0
 # Depth Anything V2 runs on onnxruntime above, so these are not needed by default.
 # torch>=2.5
 # transformers>=5.0
+
+# 3D pipeline (main3d.py) CPU parts: raw mesh GLB export. The GPU models are in requirements-3d.txt.
+trimesh>=4.4

@@ -1,0 +1,24 @@
+# docker compose -f docker-compose.gpu.yml up --build      -> http://localhost:8000
+services:
+  pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile.gpu
+    ports:
+      - "8000:8000"
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}          # needed for SAM 3D Body (gated weights)
+      - GP_JOB_TIMEOUT=3600
+    volumes:
+      - models:/models                  # model weights, kept between runs
+      - jobs:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+volumes:
+  models:
+  jobs:

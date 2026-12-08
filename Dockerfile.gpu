@@ -1,0 +1,64 @@
+# Image -> 2D Grease Pencil AND image -> rigged 3D character, with an NVIDIA GPU.
+#
+#   docker build -f Dockerfile.gpu -t char-pipeline-gpu .
+#   docker run --rm --gpus all -p 8000:8000 -v char-models:/models -e HF_TOKEN=hf_... char-pipeline-gpu
+#   (or: docker compose -f docker-compose.gpu.yml up)
+#
+# Windows: Docker Desktop with the WSL 2 backend and a current NVIDIA driver passes the GPU
+# through with --gpus all (no CUDA toolkit needed on the host). The PyTorch wheels bundle the
+# CUDA runtime, so the image starts from the same slim Python 3.13 base as the CPU image
+# (bpy 5.3 needs exactly 3.13).
+#
+# Model weights (4-6 GB per 3D model) download on first use into the /models volume, so keep
+# that volume between runs. SAM 3D Body's weights are gated: request access on
+# huggingface.co/facebook/sam-3d-body-dinov3 and pass HF_TOKEN.
+FROM python:3.13-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libegl1 libegl-mesa0 libgl1-mesa-dri libgl1 libglx-mesa0 libgles2 libopengl0 \
+        libx11-6 libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libice6 libxt6 \
+        libgomp1 libglib2.0-0 git \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GP_PIPELINE_MODELS=/models/gp_pipeline \
+    U2NET_HOME=/models/u2net \
+    HF_HOME=/models/hf \
+    CHAR3D_MODELS=/models/char3d \
+    GP_DATA_DIR=/data/jobs \
+    PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    PARTCRAFTER_ROOT=/opt/PartCrafter \
+    TRIPOSR_ROOT=/opt/TripoSR \
+    SAM3D_BODY_ROOT=/opt/sam-3d-body
+
+# CUDA 12.8 wheels: Ampere (RTX 30xx) and newer, NVIDIA driver 570 or later.
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+RUN pip install torch torchvision --index-url ${TORCH_INDEX}
+
+WORKDIR /app
+COPY requirements*.txt ./
+RUN pip install -r requirements.txt -r requirements-server.txt -r requirements-3d.txt \
+    && pip install --no-deps -r requirements-pose.txt \
+    && pip install --no-deps git+https://github.com/Tencent/Hunyuan3D-2.git
+
+# Model code that is not on PyPI. Set the *_REF build args to a commit to pin it.
+ARG PARTCRAFTER_REF=main
+ARG TRIPOSR_REF=main
+ARG SAM3D_BODY_REF=main
+RUN git clone https://github.com/wgsxm/PartCrafter.git /opt/PartCrafter && git -C /opt/PartCrafter checkout ${PARTCRAFTER_REF} \
+    && git clone https://github.com/VAST-AI-Research/TripoSR.git /opt/TripoSR && git -C /opt/TripoSR checkout ${TRIPOSR_REF} \
+    && git clone https://github.com/facebookresearch/sam-3d-body.git /opt/sam-3d-body && git -C /opt/sam-3d-body checkout ${SAM3D_BODY_REF}
+
+RUN useradd --create-home --uid 1000 gp && mkdir -p /data/jobs /models && chown -R gp:gp /data /models
+USER gp
+COPY . .
+
+VOLUME ["/data", "/models"]
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')" || exit 1
+CMD ["uvicorn", "server.app:app", "--host", "0.0.0.0", "--port", "8000"]
