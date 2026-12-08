@@ -20,6 +20,7 @@ Contents
 7. [Environment variables and Docker build args](#7-environment-variables-and-docker-build-args)
 8. [Recipes](#8-recipes)
 9. [Getting more resolution and detail](#9-getting-more-resolution-and-detail)
+10. [The exported .blend (for animators)](#10-the-exported-blend-for-animators)
 
 ---
 
@@ -110,10 +111,14 @@ polygon mode with `filter_speckle=4`; base fills grow each part mask by 2 px.
 
 | Option | Default | Choices / range | What it does |
 |--------|---------|-----------------|--------------|
-| `--name` | `Character` | text | Object, data block and material name prefix. |
-| `--height` | `2.0` | Blender units | Character height in the scene. The character stands on Z=0, centred on X=0, facing -Y. Scale only; it does not add detail. |
-| `--rig` | off | flag | Build an armature from the pose keypoints (bones `head, torso, upper_arm.L/R, forearm.L/R, thigh.L/R, shin.L/R`), add vertex groups and a Grease Pencil armature modifier. With no pose found it is a one-bone rig. |
-| `--animate` | off | flag | Add the demo wave animation. Implies `--rig`. |
+| `--name` | `Character` | text | Name of the asset collection and prefix of the objects (`<name>`, `<name>_rig`, `<name>_reference`), data blocks and materials. |
+| `--height` | `2.0` | metres (Blender units, metric scene) | Character height in the scene. The character stands on Z=0 (origin at the feet), centred on X=0, facing -Y. Scale only; it does not add detail. |
+| `--rig` | off | flag | Build an armature from the pose keypoints: deform bones `head, torso, upper_arm.L/R, forearm.L/R, thigh.L/R, shin.L/R` under a `root` bone, IK/FK arms and legs, custom bone shapes and 2D locks (see [10](#10-the-exported-blend-for-animators)); vertex groups and a Grease Pencil armature modifier. With no pose found it is `root` + one `body` bone. |
+| `--animate` | off | flag | Add the demo wave animation as its own action `<name>_demo_wave`. Implies `--rig`. |
+| `--keep-animation` | off | flag | Save the `.blend` with the demo action assigned. By default it is kept (fake user) but unassigned, so the file opens in the rest pose. |
+| `--far-side` | `none` | `none`, `left`, `right` | Draw the character's left or right arm and leg behind the torso and the near limbs (side and three-quarter views). |
+| `--no-reference` | off | flag | Leave out the hidden reference image (the packed source image behind the character). |
+| `--no-asset` | off | flag | Don't mark the character collection as an Asset Library asset. |
 | `--skinning` | `smooth` | `smooth`, `rigid` | See [3.6](#36-rig-skinning---skinning). |
 | `--engine` | `eevee` | `eevee`, `workbench`, `cycles` | Render engine. EEVEE is the default and renders on the CPU through Mesa. Workbench is the fastest. Cycles is slowest and adds nothing for flat 2D. |
 | `--resolution` | `1024` | px | Long side of the **render** (PNG / MP4). The other side follows the character's aspect, rounded to even numbers. Does not change the Grease Pencil object. |
@@ -399,6 +404,10 @@ in a subprocess, so every control below maps to a CLI option.
 | Fine tuning | Outline | `--no-outline` when unticked | ticked | |
 | Fine tuning | Base fill | `--no-base-fill` when unticked | ticked | |
 | Fine tuning | Joint caps | `--no-joint-caps` when unticked | ticked | |
+| Models | Far side | `--far-side` | none | none / left / right |
+| Fine tuning | Keep animation | `--keep-animation` | unticked | |
+| Fine tuning | Reference | `--no-reference` when unticked | ticked | |
+| Fine tuning | Asset | `--no-asset` when unticked | ticked | |
 
 The **Models** and **Fine tuning** sections are generated from `main.py`'s parser
 (`GET /api/options`): any option with `choices` becomes a dropdown (models not installed are greyed
@@ -557,3 +566,74 @@ strokes. Point thickness can be raised with a **Thickness** modifier.
 For scene items built from images, put the same values in the item's `pipeline` dict in
 `scene.json`, e.g. `"pipeline": {"max_size": 2048, "epsilon": 0.5, "smooth": 2, "line_width": 4, "n_colors": 20, "min_area": 60}`
 (the keys are `pipeline.Options` field names, so `--colors` is `n_colors`).
+
+---
+
+## 10. The exported .blend (for animators)
+
+The `.blend` from `main.py` is built so it can be dropped into another **Blender 5** project and
+animated straight away. Grease Pencil v3 data from Blender 5.x does not open in Blender 4.2 or older.
+
+### 10.1 One asset
+
+Everything belongs to one collection named after the character (`--name`, default `Character`):
+
+| Item | What it is |
+|------|------------|
+| `Character` | The Grease Pencil object. |
+| `Character_rig` | The armature (with `--rig`). Parent of the GP object and the reference. |
+| `Character_rig_widgets` | Hidden child collection with the custom bone shapes. |
+| `Character_reference` | Hidden, unselectable image empty with the packed source image (`--no-reference` leaves it out). |
+
+The collection is marked as an asset with a 256 px thumbnail, a description and the tags
+`character`, `grease pencil`, `2D` (and `rigged`). Open the file as, or put it in, an Asset Library
+and drag the character in from the Asset Browser, or use File > Link / Append > Collection. Its
+instance offset is the feet. The camera stays outside the collection. `--no-asset` skips the asset mark.
+
+### 10.2 Names
+
+Bones, vertex groups and layer groups share the part names with Blender's `.L`/`.R` suffix
+(`upper_arm.L`, `forearm.R`, `thigh.L`, `shin.R`, `torso`, `head`), so X-Axis Mirror, Paste Pose
+Flipped and Symmetrize work without setup. `.L` is the character's own left, on the right of a front
+view. Layers are `<part>_<kind>.<side>` (`upper_arm_lines.L`, `torso_fills`, `thigh_caps.R`), so the
+side suffix stays last. Materials are `Character_fill_000`, `Character_line_000`: plain Grease Pencil
+stroke and fill materials, no node setups.
+
+### 10.3 Rig
+
+| Bone | Bone collection | Role |
+|------|-----------------|------|
+| `root` | Controls | At the feet (the origin). Parent of everything; moves the whole character. Holds the IK/FK switches as custom properties `ik_arm.L/R`, `ik_leg.L/R` (1 = IK, 0 = FK). Legs default to IK, arms to FK. The properties are library-overridable, so they work on a linked character. |
+| `torso`, `head`, `upper_arm.L/R`, `forearm.L/R`, `thigh.L/R`, `shin.L/R` | FK | Deform bones. Their heads sit on the detected joints, so the rest pose is the drawn pose (no T-pose: re-posing the drawing would distort it). |
+| `hand_ik.L/R`, `foot_ik.L/R` | IK | IK targets at the wrists (parent `torso`) and ankles (parent `root`). |
+| `elbow_pole.L/R`, `knee_pole.L/R` | IK | Pole targets in the picture plane; they set which way the joint bends. |
+
+All bones lie in the XZ picture plane with their local Z axis pointing at the camera. Rotation mode is
+XYZ Euler with X and Y locked, so a bone turns within the drawing around Z; movement along local Z
+(towards the camera) is locked too, and so are the IK chains' X and Y, so IK keeps limbs flat. The
+pole angles are fitted so switching IK on leaves the rest pose unchanged. The switches drive the IK
+constraint influence through plain drivers (no Python expression), so they work without "Auto Run
+Python Scripts".
+
+Bone shapes: a ring for `root`, outlines for the FK bones, a circle for `head`, squares for IK
+targets, diamonds for poles. Colours: blue = left, red = right, yellow = centre.
+
+The strokes deform through an Armature modifier and vertex groups, never bone parenting, so
+redrawing or adding strokes later only needs weights. `--skinning` picks smooth or rigid weights (3.6).
+
+### 10.4 Animation
+
+With `--animate` (or `--mp4`) the demo wave goes into its own action `Character_demo_wave` with a
+fake user. The saved file opens in the rest pose with no action assigned; pick the action in the
+Action Editor to see it, or pass `--keep-animation` to save it assigned. Keying FK rotations on an IK
+chain does nothing while its switch is 1, so the built-in animations (the demo, `anim=` in scenes)
+switch the chains they key to FK.
+
+### 10.5 Clean data
+
+- Origin at the feet (bottom centre of the drawing); every object has scale 1; metric units with
+  1 unit = 1 m, so `--height` is the height in metres.
+- Draw order: inside each part, joint caps, fills, then lines (bottom to top); parts go legs, torso,
+  head, arms. `--far-side left|right` puts that side's arm and leg behind the torso.
+- All external data is packed. The reference image is the source image resized and cropped like
+  stage 1, so it lines up with the strokes; unhide `Character_reference` in the Outliner to trace over it.

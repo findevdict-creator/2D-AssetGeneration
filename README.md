@@ -28,8 +28,8 @@ and the EEVEE render of the generated Grease Pencil object (`--style both`).*
 | 3 | Vectorize: lines (XDoG / dark-ink / Canny / learned line art, skeletonize, trace, simplify), per-part base fills and joint caps, detail fills (k-means in Lab, contours; or vtracer) | `vectorize.py` | no |
 | 4 | Intermediate JSON: parts, layers, strokes `{points, color, width, fill}` | `schema.py`, glued by `pipeline.py` | no |
 | 5 | Builder: GP object, a layer group per part with `fills` and `lines` layers, materials, pixel to XZ mapping | `gp_builder.py` | yes |
-| 6 | Rig (optional): armature from keypoints, smooth (blended at joints) or rigid vertex groups, GP armature modifier, demo animation | `rig.py`, `skinning.py` | yes |
-| 7 | Output: orthographic front camera, PNG / MP4 render, `.blend` | `render.py` | yes |
+| 6 | Rig (optional): armature from keypoints with a root bone, IK/FK arms and legs, custom bone shapes and 2D locks; smooth (blended at joints) or rigid vertex groups, GP armature modifier, demo animation in its own action | `rig.py`, `skinning.py` | yes |
+| 7 | Output: one asset collection (thumbnail, hidden reference image, packed data), orthographic front camera, PNG / MP4 render, `.blend` | `asset.py`, `render.py` | yes |
 
 `main.py` is the CLI. `models.py` lists the selectable models of every stage. `preview.py` draws a doc with OpenCV so you can tune stages 1 to 4 without Blender.
 
@@ -123,7 +123,17 @@ python main.py --from-json hero.json --rig --out hero.blend
 Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny LOW HIGH`, `--colors` (default 12),
 `--epsilon` (simplification, px), `--smooth` (Chaikin iterations), `--line-width`,
 `--min-area`, `--vectorizer vtracer`, `--height` (Blender units), `--engine {eevee,workbench,cycles}`,
-`--resolution`, `--opaque`. Run `python main.py -h` for the full list, or see the [manual](docs/MANUAL.md).
+`--resolution`, `--opaque`, `--far-side`, `--keep-animation`, `--no-reference`, `--no-asset`.
+Run `python main.py -h` for the full list, or see the [manual](docs/MANUAL.md).
+
+## The exported .blend (for animators, Blender 5)
+
+The `.blend` is one asset collection named after the character (Grease Pencil object, rig, hidden
+bone-shape widgets, hidden packed reference image) with a thumbnail, so it can be dragged in from the
+Asset Browser of another Blender 5 project. The rig has a `root` bone at the feet, IK/FK arms and legs
+(switches `ik_arm.L/R`, `ik_leg.L/R` on the root), custom bone shapes and 2D locks; names use Blender's
+`.L`/`.R` suffixes so mirroring works; the demo animation is a separate named action and the file opens
+in the rest pose. Details: [manual, section 10](docs/MANUAL.md#10-the-exported-blend-for-animators).
 
 ## Web UI and Docker
 
@@ -289,7 +299,8 @@ pytest -q
 ```
 
 The tests draw a synthetic cartoon, so they need no downloads when run with `--bg threshold`-style options;
-the Blender test is skipped if `bpy` isn't installed. They build and save a `.blend` but do not render.
+the Blender tests are skipped if `bpy` isn't installed. They build and save a `.blend` but do not render;
+`tests/test_export.py` reopens the saved file and checks the asset, names, rig controls and IK.
 
 ## Limitations and next steps
 

@@ -170,11 +170,12 @@ def test_build_scene_with_layers_and_rigged_character(landscape_png, character_p
     assert (out / "shot.blend").stat().st_size > 1000
 
     objs = bpy.data.objects
-    assert {"background", "midground", "foreground", "hero", "hero.Rig", "statue", "Camera"} <= set(objs.keys())
+    assert {"background", "midground", "foreground", "hero", "hero_rig", "statue", "Camera"} <= set(objs.keys())
     assert objs["background"].location.y > objs["midground"].location.y > objs["foreground"].location.y > 0
     assert objs["background"].scale.x > objs["midground"].scale.x > 1.0
-    rig_obj = objs["hero.Rig"]
-    assert objs["hero"].parent == rig_obj and "statue.Rig" not in objs
+    rig_obj = objs["hero_rig"]
+    assert objs["hero"].parent == rig_obj and "statue_rig" not in objs
+    assert rig_obj.pose.bones["root"]["ik_leg.L"] == 0.0  # the walk keys FK, so its legs switched to FK
     scn = bpy.context.scene
     scn.frame_set(1)
     x0, thigh0 = rig_obj.location.x, rig_obj.pose.bones["thigh.L"].rotation_euler.z
@@ -199,7 +200,7 @@ def test_animations_key_the_rig(character_png, fake_pose, name):
     gp_builder.reset_scene()
     obj, mapping = gp_builder.build_grease_pencil(doc)
     arm = rig.build_armature(doc, obj, mapping)
-    assert len(arm.pose.bones) == 10
+    assert sum(b.use_deform for b in arm.data.bones) == 10 and "root" in arm.pose.bones
     assert animations.apply(arm, name, 1, 48) >= 1
     assert arm.animation_data is not None
 

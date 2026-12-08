@@ -40,10 +40,10 @@ def test_blender_build(character_png, tmp_path):
     gp_builder.reset_scene()
     obj, mapping = gp_builder.build_grease_pencil(doc, height=2.0)
     gp = obj.data
-    assert [l.name for l in gp.layers] == ["body.fills", "body.lines"]
-    fills = gp.layers["body.fills"].frames[0].drawing
+    assert [l.name for l in gp.layers] == ["body_fills", "body_lines"]
+    fills = gp.layers["body_fills"].frames[0].drawing
     assert fills.attributes["fill_id"].data[0].value != 0
-    zs = [v.vector[2] for v in gp.layers["body.lines"].frames[0].drawing.attributes["position"].data]
+    zs = [v.vector[2] for v in gp.layers["body_lines"].frames[0].drawing.attributes["position"].data]
     assert 0 <= min(zs) and max(zs) <= 2.0 + 1e-4
     arm = rig.build_armature(doc, obj, mapping)
     assert arm is not None and obj.modifiers[0].type == "GREASE_PENCIL_ARMATURE"

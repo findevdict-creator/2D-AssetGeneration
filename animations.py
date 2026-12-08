@@ -195,4 +195,7 @@ def apply(arm: bpy.types.Object, name: str, frame_start: int = 1, frame_end: int
         if frame >= frame_end:
             break
         frame = min(frame + step, frame_end)
+    import rig  # bpy-only module, imported at call time
+
+    rig.use_fk(arm, keyed)  # the cycle keys FK rotations; IK on those chains would override them
     return len(keyed)
