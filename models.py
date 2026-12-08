@@ -27,6 +27,8 @@ class Choice:
     download_mb: int = 0  # weights fetched on first use (approximate)
     source: str = ""  # where the weights come from
     learned: bool = True  # False for purely classical methods
+    vram_gb: float = 0.0  # approximate peak GPU memory; 0 = runs on the CPU
+    license: str = ""  # licence of the weights, when it matters for commercial use
 
 
 @dataclass(frozen=True)

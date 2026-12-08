@@ -1,0 +1,27 @@
+# 3D pipeline (main3d.py / char3d), on top of requirements.txt. Python 3.13 like the rest.
+# PyTorch: install the CUDA build first, from PyTorch's index, e.g. (RTX 30xx, driver >= 570):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+# Pins: PartCrafter needs a diffusers that still exports normalization.LayerNorm (<= 0.36),
+# and that diffusers needs huggingface_hub < 1.0, which needs transformers 4.x.
+diffusers==0.36.0
+transformers>=4.48,<5
+huggingface_hub>=0.34,<1.0
+accelerate>=1.0
+safetensors
+einops
+omegaconf
+pyyaml
+trimesh>=4.4
+scipy>=1.13
+imageio
+# SAM 3D Body (inference path only; no detectron2: we prompt it with our own box and mask)
+timm
+roma
+yacs
+pytorch-lightning
+braceexpand
+# Hunyuan3D-2 shape model; --no-deps so it doesn't pull the GUI OpenCV, gradio or pymeshlab
+# (no Python 3.13 wheel; char3d ships an import stub):
+#   pip install --no-deps git+https://github.com/Tencent/Hunyuan3D-2.git
+# PartCrafter, TripoSR and SAM 3D Body are not pip packages: clone them and point
+# PARTCRAFTER_ROOT / TRIPOSR_ROOT / SAM3D_BODY_ROOT at the clones (Dockerfile.gpu does this).

@@ -86,3 +86,33 @@ def test_file_route_only_serves_known_outputs(client):
     assert client.get(f"/api/jobs/{jid}/files/render.png").status_code == 404
     (srv._jobs[jid].dir / "render.png").write_bytes(b"png")
     assert client.get(f"/api/jobs/{jid}/files/render.png").content == b"png"
+
+
+def test_3d_options_and_command(client):
+    opts = client.get("/api/options?pipeline=3d").json()
+    names = {c["name"]: c for c in opts["choices"]}
+    assert {"mesh_model", "skeleton_model", "skinning", "texture", "bg_model", "side_view"} <= set(names)
+    mesh = {o["id"]: o for o in names["mesh_model"]["choices"]}
+    assert mesh["hunyuan3d-mini-turbo"]["vram_gb"] > 0 and "Hunyuan" in mesh["hunyuan3d-mini-turbo"]["license"]
+    # the preselected model is one that can run in this install
+    assert mesh[names["mesh_model"]["default"]]["available"]
+    assert "no_ik" in {f["name"] for f in opts["flags"]}
+
+    r = client.post(
+        "/api/jobs",
+        files={"image": ("front.png", io.BytesIO(b"F"), "image/png"), "back": ("b.png", io.BytesIO(b"B"), "image/png")},
+        data={"pipeline": "3d", "mesh_model": "inflate", "skeleton_model": "template", "num_parts": "8",
+              "fbx": "true", "animate3d": "true", "no_ik": "false"},
+    )
+    assert r.status_code == 200, r.text
+    job, src = client.submitted[-1]
+    assert job.pipeline == "3d" and (job.dir / "back.png").read_bytes() == b"B"
+    cmd = srv.build_command_3d(job, src)
+    joined = " ".join(cmd)
+    for part in ["main3d.py", "--mesh-model inflate", "--skeleton-model template", "--num-parts 8", "--back",
+                 "--fbx", "--glb", "--mp4", "--no-ik"]:  # IK box unticked -> --no-ik
+        assert part in joined, part
+    assert "--side " not in joined
+    bad = client.post("/api/jobs", files={"image": ("f.png", io.BytesIO(b"x"), "image/png")},
+                      data={"pipeline": "3d", "mesh_model": "magic"})
+    assert bad.status_code == 422

@@ -3,24 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Image to Grease Pencil</title>
+<title>Image to Blender character</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>Image to Grease Pencil</h1>
-  <p>Upload a character image, pick the options, and get a layered Blender Grease Pencil character back.</p>
+  <h1>Image to Blender character</h1>
+  <p>Upload a character image, pick 2D (layered Grease Pencil) or 3D (rigged mesh), and get a Blender character back.</p>
 </header>
 
 <main>
   <form id="form">
+    <div class="tabs" role="tablist">
+      <label><input type="radio" name="pipeline" value="2d" checked> 2D Grease Pencil</label>
+      <label><input type="radio" name="pipeline" value="3d"> 3D mesh</label>
+    </div>
     <label id="drop" class="drop">
       <input type="file" id="file" name="image" accept="image/*" required hidden>
       <img id="thumb" alt="" hidden>
       <span id="drop-text">Drop an image here or click to choose</span>
     </label>
 
-    <fieldset>
+    <fieldset data-pipeline="2d">
       <legend>Drawing</legend>
       <label>Style
         <select name="style" data-choice></select>
@@ -39,7 +43,7 @@
       </label>
     </fieldset>
 
-    <fieldset id="models">
+    <fieldset id="models" data-pipeline="2d">
       <legend>Models</legend>
       <label>Background removal method
         <select name="bg" data-choice></select>
@@ -50,7 +54,42 @@
       <!-- any other pipeline option with choices (e.g. new models) is added here by app.js -->
     </fieldset>
 
-    <fieldset>
+    <fieldset data-pipeline="3d" hidden>
+      <legend>Extra views (optional)</legend>
+      <small class="note">Side and back pictures of the same character. The multi-view mesh model uses them for
+        the shape; every mesh model uses them for the colours of the sides and back.</small>
+      <label>Side view <input type="file" name="side" accept="image/*"></label>
+      <label>The side picture shows the character's
+        <select name="side_view" data-choice></select>
+      </label>
+      <label>Back view <input type="file" name="back" accept="image/*"></label>
+    </fieldset>
+
+    <fieldset id="models3d" data-pipeline="3d" hidden>
+      <legend>Models</legend>
+      <!-- filled by app.js from the 3D model registry (VRAM and licence shown under each) -->
+    </fieldset>
+
+    <fieldset data-pipeline="3d" hidden>
+      <legend>Character</legend>
+      <label>Height (m) <input type="number" name="height" value="1.8" min="0.1" max="50" step="0.05"></label>
+      <label>Faces after decimation (0 = keep all)
+        <input type="number" name="faces" value="60000" min="0" max="2000000" step="5000"></label>
+      <label class="check"><input type="checkbox" name="glb" checked> Export rigged GLB</label>
+      <label class="check"><input type="checkbox" name="fbx"> Export rigged FBX (Unity / Unreal)</label>
+      <label class="check"><input type="checkbox" name="animate3d"> Render demo animation (MP4)</label>
+    </fieldset>
+
+    <fieldset data-pipeline="3d" hidden>
+      <legend>Generation</legend>
+      <label>Seed <input type="number" name="seed" value="0" min="0" step="1"></label>
+      <label>Steps (0 = model default) <input type="number" name="steps" value="0" min="0" max="200"></label>
+      <label>Surface resolution (Hunyuan3D; 256 fits 8 GB, 380 is finer)
+        <input type="number" name="octree" value="256" min="64" max="512" step="32"></label>
+      <label>Parts (PartCrafter; 0 = from the pose) <input type="number" name="num_parts" value="0" min="0" max="16"></label>
+    </fieldset>
+
+    <fieldset data-pipeline="2d">
       <legend>Cut-out</legend>
       <label class="check"><input type="checkbox" name="parts" checked> Split into body parts (pose)</label>
       <label class="check"><input type="checkbox" name="rig"> Rig with an armature</label>

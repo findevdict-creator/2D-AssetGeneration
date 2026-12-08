@@ -2,6 +2,8 @@
 
 Turn a character image into a layered, optionally rigged **Grease Pencil v3**
 object, fully headless, with Blender's `bpy` pip module (no Blender UI, no addon).
+The same picture can also become a rigged **3D mesh** character: see
+[3D characters](#3d-characters-image-to-rigged-mesh).
 
 ```bash
 python main.py input.png --style lineart --out char.blend
@@ -259,6 +261,102 @@ camera crops in just enough that a pan or pull-back never shows past the backdro
 Scene limitations: layers are flat cut-outs, so a big camera move shows their edges (the
 backdrop is inpainted, nearer layers are not); the walk is a front-view cycle, since characters are
 drawn facing the camera; and the model-free depth prior only knows "lower is nearer".
+
+## 3D characters (image to rigged mesh)
+
+`main3d.py` turns the same kind of character picture into a **rigged 3D mesh** in Blender:
+mesh from a 3D generative model, joints from a pose model, colours projected from the
+picture, bone-heat skin weights and the animator-ready rig layout (root at the feet, IK legs
+and arms with IK/FK switches, `.L`/`.R` names, unit scale, asset collection). Code: `char3d/`.
+
+```bash
+python main3d.py hero.png --out hero3d.blend --glb hero3d.glb             # Hunyuan3D-2mini turbo (GPU)
+python main3d.py front.png --side side.png --back back.png \
+       --mesh-model hunyuan3d-mv-turbo --out hero3d.blend                 # turnaround sheet
+python main3d.py hero.png --mesh-model partcrafter --num-parts 8 --fbx hero.fbx   # separate part meshes
+python main3d.py hero.png --mesh-model inflate --png hero.png --mp4 wave.mp4      # no GPU at all
+python main3d.py hero.png --json-only --json hero3d.json                 # model stages only
+python main3d.py --from-json hero3d.json --out hero3d.blend              # Blender stage only
+python main3d.py --list-models                                           # models, VRAM, licences
+```
+
+![front.png, the no-GPU "inflate" mesh from three angles, and the demo wave](docs/char3d_inflate.jpg)
+
+*Above: the `inflate` (no model) mesh, MediaPipe skeleton and front-only colour projection,
+rendered from the front, side and back, and frames of the demo animation. It's the CPU
+fallback: the GPU models give a real 3D shape with separate arms and legs.*
+
+### Stages and models (all fit an 8 GB card, one model on the GPU at a time)
+
+| Stage | Choices (`--flag`) | VRAM | Licence |
+|---|---|---|---|
+| Cut-out | same as 2D: IS-Net anime, BiRefNet... (`--bg-model`) | CPU | MIT / Apache |
+| Joints (`--skeleton-model`) | **SAM 3D Body** (3D joints, hands, feet) | ~5 GB | SAM License (commercial OK, gated) |
+| | RTMW, MediaPipe (2D; depth from the mesh), template | CPU | Apache |
+| Mesh (`--mesh-model`) | **Hunyuan3D-2mini turbo** (default), Hunyuan3D-2mini | ~6 GB | Tencent Hunyuan Community (not EU/UK/KR) |
+| | Hunyuan3D-2mv turbo (front + side/back) | ~7.5 GB | same |
+| | PartCrafter (separate parts, no colours) | ~8 GB | MIT |
+| | TripoSR (fast, rough) | ~6 GB | MIT |
+| | SAM 3D Body body mesh (human body, no clothes) | ~5 GB | SAM License |
+| | inflate (silhouette balloon, no model) | CPU | - |
+| Colours (`--texture`) | project the front (and side/back) picture; unseen surface filled from the ink-free colours around it | CPU | - |
+| Skin (`--skinning`) | Blender bone heat, distance weights for anything it misses | CPU | - |
+
+Left out because they don't fit 8 GB: SAM 3D Objects (32 GB), TRELLIS / TRELLIS.2 (16-24 GB),
+Hunyuan3D-Paint texturing (16 GB together with the shape model). PartCrafter's own background
+remover (RMBG-1.4) is non-commercial, so we feed it our cut-out instead; its optional Gemini
+part counter isn't used (the part count comes from the pose: head, torso, arms, legs, shoes).
+
+How the pieces fit:
+
+* **8 GB budget**: fp16 weights, each model is loaded, run, deleted and the CUDA cache emptied
+  before the next (`char3d/gpu.py` logs the peak). `--octree 256` (default) keeps Hunyuan's
+  surface extraction small; `--offload` moves idle sub-models to the CPU if a card still runs out.
+* **SAM 3D Body on drawings**: its own person detector is photo-trained, so we skip it and
+  prompt the model with the box and mask from our cut-out. Its 3D joints are mapped onto the
+  generated mesh and used to choose the right surface along each ray (a hand in front of the belly).
+* **Orientation**: every model has its own axis convention, so the pipeline tries all 24
+  axis-aligned rotations and keeps the one whose front silhouette matches the picture (with the
+  model's documented convention winning ties, and the feet deciding front vs back).
+* **Joints inside the mesh**: a 2D keypoint fixes X/Z; the depth is the middle of the mesh's
+  inside interval along that ray.
+* The intermediate `character.json` + `.npz` meshes can be edited (move a joint) and rebuilt
+  with `--from-json`, and the model stages can run on another machine than Blender.
+
+### Install (GPU)
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements.txt -r requirements-3d.txt
+pip install --no-deps git+https://github.com/Tencent/Hunyuan3D-2.git
+git clone https://github.com/wgsxm/PartCrafter && export PARTCRAFTER_ROOT=$PWD/PartCrafter
+git clone https://github.com/VAST-AI-Research/TripoSR && export TRIPOSR_ROOT=$PWD/TripoSR
+git clone https://github.com/facebookresearch/sam-3d-body && export SAM3D_BODY_ROOT=$PWD/sam-3d-body
+export HF_TOKEN=hf_...   # after requesting access on huggingface.co/facebook/sam-3d-body-dinov3
+```
+
+Nothing has to be compiled: `char3d/shims/` stands in for `torch_cluster`, `torchmcubes` and
+`pymeshlab`, which the model repos import but our inference path doesn't need (or does on the CPU).
+
+**Docker with the GPU (Windows: Docker Desktop + WSL 2 + a current NVIDIA driver):**
+
+```bash
+docker compose -f docker-compose.gpu.yml up --build      # http://localhost:8000, "3D mesh" tab
+```
+
+`Dockerfile.gpu` installs PyTorch (CUDA 12.8), the 3D requirements and the model repos; weights
+download on first use into the `models` volume (keep it). Set `HF_TOKEN` for SAM 3D Body.
+The web UI has a **2D / 3D** switch; the 3D tab lists every mesh / skeleton model with its VRAM
+and licence, greys out what isn't installed, takes optional side and back pictures, and returns
+the render, the `.blend`, a rigged GLB/FBX, the raw mesh GLB and the JSON.
+
+### Status
+
+The CPU path (inflate mesh, template / MediaPipe joints, projection, rig, IK, weights, `.blend`,
+GLB/FBX export, renders) is covered by `tests/test_char3d.py`. The GPU models are **not yet run
+on real hardware**: their wrappers are written against each repo's current inference code and
+import cleanly with the pinned versions, but the weights and a CUDA GPU weren't available where
+this was built. Expect to tune the first runs (orientation priors, VRAM settings).
 
 ## Grease Pencil v3 notes (Blender 4.3+)
 
