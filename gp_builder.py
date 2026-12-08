@@ -30,13 +30,40 @@ from dataclasses import dataclass
 import bpy
 import numpy as np
 
-from schema import CharacterDoc
+from schema import LAYER_ORDER, CharacterDoc  # noqa: F401 (LAYER_ORDER re-exported)
 
 log = logging.getLogger(__name__)
 
 
-# Layer order inside a part (bottom to top); unknown names go with the lines.
-LAYER_ORDER = {"caps": -1, "fills": 0, "lines": 1}
+
+SIDES = (".L", ".R")
+# Draw order offset for the far side's limbs (--far-side): puts them behind the torso.
+FAR_SIDE_Z = -4
+
+
+def split_side(name: str) -> tuple[str, str]:
+    """``"upper_arm.L"`` -> ``("upper_arm", ".L")``; ``"torso"`` -> ``("torso", "")``."""
+    for s in SIDES:
+        if name.endswith(s):
+            return name[: -len(s)], s
+    return name, ""
+
+
+def layer_name(part: str, kind: str) -> str:
+    """``upper_arm.L`` + ``lines`` -> ``upper_arm_lines.L``: the side suffix stays last, as
+    Blender's name flipping expects."""
+    base, side = split_side(part)
+    return f"{base}_{kind}{side}"
+
+
+def layer_kind(name: str) -> str:
+    """Inverse of :func:`layer_name` for the kind: ``upper_arm_caps.L`` -> ``caps``."""
+    return split_side(name)[0].rsplit("_", 1)[-1].rsplit(".", 1)[-1]
+
+
+def far_side_suffix(far_side: str | None) -> str:
+    """CLI value (``left``/``right``, the character's own sides) -> bone suffix."""
+    return {"left": ".L", "right": ".R"}.get(far_side or "none", "")
 
 
 @dataclass
@@ -83,8 +110,9 @@ class MaterialCache:
         key = (fill, *(round(float(v), 3) for v in rgba))
         if key in self.index:
             return self.index[key]
-        kind = "Fill" if fill else "Line"
-        mat = bpy.data.materials.new(f"{self.prefix}.{kind}.{len(self.index):03d}")
+        kind = "fill" if fill else "line"
+        n = sum(1 for k in self.index if k[0] == fill)
+        mat = bpy.data.materials.new(f"{self.prefix}_{kind}_{n:03d}")
         bpy.data.materials.create_gpencil_data(mat)
         style = mat.grease_pencil
         lin = (*srgb_to_linear(rgba[:3]).tolist(), float(rgba[3]) if len(rgba) > 3 else 1.0)
@@ -142,21 +170,32 @@ def build_grease_pencil(
     frame: int = 1,
     width_scale: float = 1.0,
     scene: bpy.types.Scene | None = None,
+    collection: bpy.types.Collection | None = None,
+    far_side: str | None = None,
 ) -> tuple[bpy.types.Object, Mapping]:
-    """Create the GP object: one layer group per part, layers 'fills' then 'lines'."""
+    """Create the GP object: one layer group per part (named like its bone), layers
+    ``<part>_caps``, ``<part>_fills`` then ``<part>_lines`` (lines above fills).
+
+    ``far_side`` (``left``/``right``): that side's arm and leg are drawn behind the
+    torso and the near limbs, for side and three-quarter views."""
     scene = scene or bpy.context.scene
     mapping = Mapping.for_doc(doc, height)
     gp = _gp_datablocks().new(name)
     obj = bpy.data.objects.new(name, gp)
-    scene.collection.objects.link(obj)
+    (collection or scene.collection).objects.link(obj)
     mats = MaterialCache(gp, name)
+
+    far = far_side_suffix(far_side)
+
+    def z(part):
+        return part.z + (FAR_SIDE_Z if far and split_side(part.name)[1] == far else 0)
 
     total = 0
     # gp.layers is ordered bottom -> top, so create back-to-front.
-    for part in doc.sorted_parts():
+    for part in sorted(doc.parts, key=z):
         group = gp.layer_groups.new(part.name)
-        for layer_doc in sorted(part.layers, key=lambda l: LAYER_ORDER.get(l.name, 1)):
-            layer = gp.layers.new(f"{part.name}.{layer_doc.name}", layer_group=group)
+        for layer_doc in part.ordered_layers():
+            layer = gp.layers.new(layer_name(part.name, layer_doc.name), layer_group=group)
             layer.use_lights = False
             drawing = layer.frames.new(frame).drawing
             total += write_strokes(drawing, layer_doc.strokes, mapping, mats, width_scale)

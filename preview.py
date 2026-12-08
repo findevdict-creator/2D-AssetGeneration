@@ -27,7 +27,7 @@ def render_preview(doc: CharacterDoc, path: str | None = None, scale: float = 1.
     img[:] = background[::-1]  # BGR
     parts = doc.sorted_parts()
     for pi, part in enumerate(parts):
-        for layer in part.layers:
+        for layer in part.ordered_layers():  # same order as the Blender layers
             for s in layer.strokes:
                 c = part_color(pi, len(parts)) if color_by_part else s.color
                 bgr = tuple(int(255 * v) for v in c[:3][::-1])

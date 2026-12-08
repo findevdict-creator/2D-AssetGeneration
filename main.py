@@ -82,6 +82,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--height", type=float, default=2.0, help="character height in Blender units")
     g.add_argument("--rig", action="store_true", help="build an armature from the pose and bind the layers")
     g.add_argument("--animate", action="store_true", help="add a demo wave animation (implies --rig)")
+    g.add_argument("--far-side", choices=["none", "left", "right"], default="none",
+                   help="draw the character's left or right arm and leg behind the torso (side and 3/4 views)")
+    g.add_argument("--keep-animation", action="store_true",
+                   help="save the .blend with the demo action playing (by default it is kept as a named action "
+                        "but unassigned, so the rig opens in its rest pose)")
+    g.add_argument("--no-reference", action="store_true",
+                   help="leave out the hidden reference image (the packed source image behind the character)")
+    g.add_argument("--no-asset", action="store_true", help="don't mark the character collection as an asset")
     g.add_argument("--skinning", choices=models.choice_ids("skinning"), default=models.default("skinning"),
                    help=_model_help("skinning"))
     g.add_argument("--engine", choices=["eevee", "workbench", "cycles"], default="eevee")
@@ -127,22 +135,33 @@ def make_doc(a):
 
 def build_blender(doc, a) -> None:
     # Imported lazily: stages 1-4 must work without bpy installed.
+    import asset
     import gp_builder
     import render
 
     gp_builder.reset_scene()
-    obj, mapping = gp_builder.build_grease_pencil(doc, name=a.name, height=a.height)
+    asset.setup_units()
+    # Everything of the character goes into one collection named after it (the asset).
+    coll = asset.new_collection(a.name)
+    obj, mapping = gp_builder.build_grease_pencil(doc, name=a.name, height=a.height, collection=coll,
+                                                  far_side=a.far_side)
+    arm = None
     if a.rig:
         import rig
 
-        arm = rig.build_armature(doc, obj, mapping, skinning=a.skinning)
+        arm = rig.build_armature(doc, obj, mapping, skinning=a.skinning, collection=coll)
         if arm is not None and a.animate:
-            rig.add_demo_animation(arm)
+            rig.add_demo_animation(arm, name=f"{a.name}_demo_wave")
     # Leave room for the arms when animating a tall character.
     render.setup_camera(mapping, resolution=a.resolution, min_aspect=0.9 if a.animate else 0.0)
     render.setup_render(a.engine, transparent=not a.opaque)
+    asset.finalize(coll, doc, mapping, obj, arm, reference=not a.no_reference, mark_asset=not a.no_asset)
     if a.out:
-        render.save_blend(a.out)
+        if a.keep_animation:
+            render.save_blend(a.out)
+        else:
+            with asset.rest_pose(arm):
+                render.save_blend(a.out)
     if a.png:
         render.render_png(a.png)
     if a.mp4:

@@ -26,6 +26,10 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 
+# Layer order inside a part (bottom to top): joint caps, fills, then lines on top.
+# Unknown layer names go with the lines.
+LAYER_ORDER = {"caps": -1, "fills": 0, "lines": 1}
+
 Point = list[float]  # [x, y]
 Color = list[float]  # [r, g, b, a], sRGB 0..1
 
@@ -82,6 +86,10 @@ class Part:
         layer = Layer(name)
         self.layers.append(layer)
         return layer
+
+    def ordered_layers(self) -> list["Layer"]:
+        """Layers bottom to top (see ``LAYER_ORDER``)."""
+        return sorted(self.layers, key=lambda l: LAYER_ORDER.get(l.name, 1))
 
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "z": self.z, "layers": [l.to_dict() for l in self.layers]}

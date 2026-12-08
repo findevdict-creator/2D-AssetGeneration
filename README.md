@@ -25,8 +25,8 @@ and the EEVEE render of the generated Grease Pencil object (`--style both`).*
 | 3 | Vectorize: lines (XDoG / dark-ink / Canny / learned line art, skeletonize, trace, simplify), per-part base fills and joint caps, detail fills (k-means in Lab, contours; or vtracer) | `vectorize.py` | no |
 | 4 | Intermediate JSON: parts, layers, strokes `{points, color, width, fill}` | `schema.py`, glued by `pipeline.py` | no |
 | 5 | Builder: GP object, a layer group per part with `fills` and `lines` layers, materials, pixel to XZ mapping | `gp_builder.py` | yes |
-| 6 | Rig (optional): armature from keypoints, smooth (blended at joints) or rigid vertex groups, GP armature modifier, demo animation | `rig.py`, `skinning.py` | yes |
-| 7 | Output: orthographic front camera, PNG / MP4 render, `.blend` | `render.py` | yes |
+| 6 | Rig (optional): armature from keypoints with a root bone, IK/FK arms and legs, custom bone shapes and 2D locks; smooth (blended at joints) or rigid vertex groups, GP armature modifier, demo animation in its own action | `rig.py`, `skinning.py` | yes |
+| 7 | Output: one asset collection (thumbnail, hidden reference image, packed data), orthographic front camera, PNG / MP4 render, `.blend` | `asset.py`, `render.py` | yes |
 
 `main.py` is the CLI. `models.py` lists the selectable models of every stage. `preview.py` draws a doc with OpenCV so you can tune stages 1 to 4 without Blender.
 
@@ -120,7 +120,58 @@ python main.py --from-json hero.json --rig --out hero.blend
 Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny LOW HIGH`, `--colors` (default 12),
 `--epsilon` (simplification, px), `--smooth` (Chaikin iterations), `--line-width`,
 `--min-area`, `--vectorizer vtracer`, `--height` (Blender units), `--engine {eevee,workbench,cycles}`,
-`--resolution`, `--opaque`. Run `python main.py -h` for the full list.
+`--resolution`, `--opaque`, `--far-side {none,left,right}`, `--keep-animation`, `--no-reference`, `--no-asset`.
+Run `python main.py -h` for the full list.
+
+## The exported .blend (for animators, Blender 5)
+
+The `.blend` is built so it can be dropped into another Blender 5 project and animated straight away.
+
+**One asset.** Everything belongs to one collection named after the character (`--name`, default
+`Character`): the Grease Pencil object `Character`, the rig `Character_rig`, a hidden child
+collection `Character_rig_widgets` with the bone shapes, and the hidden reference image
+`Character_reference`. The collection is marked as an asset with a thumbnail, description and tags,
+so open the file as (or put it in) an Asset Library and drag the character in from the Asset Browser,
+or use File > Link / Append > Collection. The camera stays outside the collection. `--no-asset` skips
+the asset mark.
+
+**Names.** Bones, vertex groups and layer groups share the part names with Blender's `.L`/`.R` suffix
+(`upper_arm.L`, `forearm.R`, `thigh.L`, `shin.R`, `torso`, `head`), so X-Axis Mirror, Paste Pose
+Flipped and Symmetrize work without setup. Layers are `<part>_<kind>.<side>` (`upper_arm_lines.L`,
+`torso_fills`), materials `Character_fill_000` / `Character_line_000` (plain stroke/fill materials,
+no node setups). `.L` is the character's own left, which is on the right of a front view.
+
+**Rig** (`--rig`):
+
+| Bone | Role |
+|------|------|
+| `root` | At the feet (the origin). Parent of everything; moves the whole character. Holds the IK/FK switches as custom properties `ik_arm.L/R`, `ik_leg.L/R` (1 = IK, 0 = FK; legs default to IK, arms to FK). They are library-overridable. |
+| `torso`, `head`, `upper_arm.L/R`, `forearm.L/R`, `thigh.L/R`, `shin.L/R` | Deform / FK bones, heads on the detected joints (the rest pose is the drawn pose). Bone collection `FK`. |
+| `hand_ik.L/R`, `foot_ik.L/R` | IK targets at the wrists (parent `torso`) and ankles (parent `root`). Bone collection `IK`. |
+| `elbow_pole.L/R`, `knee_pole.L/R` | Pole targets in the picture plane; they set which way the joint bends. |
+
+All bones lie in the XZ picture plane with their local Z axis pointing at the camera. Rotation is XYZ
+Euler with X and Y locked, so a bone turns within the drawing around Z; movement along local Z (towards
+the camera) is locked too. The IK chains are locked the same way, so IK keeps limbs flat. Bones have
+custom shapes (ring for `root`, outlines for FK, squares for IK targets, diamonds for poles) and colours
+(blue = left, red = right, yellow = centre). The strokes deform through an Armature modifier and vertex
+groups (no bone parenting), so redrawing or adding strokes later only needs weights.
+
+**Animation.** With `--animate` (or `--mp4`) the demo wave goes into its own action
+`Character_demo_wave` with a fake user. The saved file opens in the rest pose with no action assigned;
+pick the action in the Action Editor to see it, or pass `--keep-animation` to save it assigned. Keying FK
+rotations on an IK chain does nothing while its switch is 1, so the built-in animations
+(`animations.apply`, the demo, scenes) switch the chains they key to FK.
+
+**Clean data.** The origin is at the feet (bottom centre of the drawing), every object has scale 1,
+the scene uses metric units (1 unit = 1 m; `--height` is the character height in metres). Inside each
+part the layers go joint caps, fills, lines from bottom to top; parts go legs, torso, head, arms.
+For side and three-quarter views `--far-side left|right` puts that side's arm and leg behind the torso.
+External data is packed. The source image (resized and cropped like stage 1, so it lines up with the
+strokes) is packed into the hidden, unselectable image empty `Character_reference` behind the character;
+unhide it in the outliner to trace over it, or leave it out with `--no-reference`.
+
+Blender 5 only: Grease Pencil v3 data from Blender 5.x does not open in Blender 4.2 or older.
 
 ## Web UI and Docker
 
@@ -286,7 +337,8 @@ pytest -q
 ```
 
 The tests draw a synthetic cartoon, so they need no downloads when run with `--bg threshold`-style options;
-the Blender test is skipped if `bpy` isn't installed. They build and save a `.blend` but do not render.
+the Blender tests are skipped if `bpy` isn't installed. They build and save a `.blend` but do not render;
+`tests/test_export.py` reopens the saved file and checks the asset, names, rig controls and IK.
 
 ## Limitations and next steps
 
