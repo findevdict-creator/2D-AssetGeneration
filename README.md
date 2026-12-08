@@ -3,6 +3,9 @@
 Turn a character image into a layered, optionally rigged **Grease Pencil v3**
 object, fully headless, with Blender's `bpy` pip module (no Blender UI, no addon).
 
+**[Manual: every option](docs/MANUAL.md)** covers every CLI flag, scene command, web UI control and
+selectable model, plus [how to get more resolution and detail](docs/MANUAL.md#9-getting-more-resolution-and-detail).
+
 ```bash
 python main.py input.png --style lineart --out char.blend
 ```
@@ -59,7 +62,7 @@ pip install --no-deps -r requirements-pose.txt   # --no-deps keeps the headless 
 
 Model files download on first use: MediaPipe's `.task` files and the Informative Drawings
 line model into `~/.cache/gp_pipeline` (override with `GP_PIPELINE_MODELS`), rembg models
-(background, clothing parsing, SAM) into `~/.rembg/models` (override with `REMBG_HOME`),
+(background, clothing parsing, SAM) into `~/.u2net` (override with `U2NET_HOME`),
 RTMW/RTMPose into `~/.cache/rtmlib`.
 
 ## Models
@@ -120,7 +123,7 @@ python main.py --from-json hero.json --rig --out hero.blend
 Useful knobs: `--bg {auto,alpha,rembg,threshold,none}`, `--no-parts`, `--canny LOW HIGH`, `--colors` (default 12),
 `--epsilon` (simplification, px), `--smooth` (Chaikin iterations), `--line-width`,
 `--min-area`, `--vectorizer vtracer`, `--height` (Blender units), `--engine {eevee,workbench,cycles}`,
-`--resolution`, `--opaque`. Run `python main.py -h` for the full list.
+`--resolution`, `--opaque`. Run `python main.py -h` for the full list, or see the [manual](docs/MANUAL.md).
 
 ## Web UI and Docker
 
