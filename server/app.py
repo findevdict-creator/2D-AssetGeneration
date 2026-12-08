@@ -51,6 +51,18 @@ OUTPUTS = {
     "character.blend": "Blender file",
     "character.json": "Intermediate JSON",
 }
+OUTPUTS_3D = {
+    "render.png": "Blender render",
+    "animation.mp4": "Demo animation",
+    "character.blend": "Blender file (rigged, animator-ready)",
+    "character.glb": "Rigged glTF (GLB)",
+    "character.fbx": "Rigged FBX",
+    "model.glb": "Raw mesh (GLB, unrigged)",
+    "character.json": "Skeleton + meshes (JSON)",
+}
+# Pipelines the server can run: the CLI module whose parser defines the options, and its outputs.
+PIPELINES = {"2d": ("main", OUTPUTS), "3d": ("main3d", OUTPUTS_3D)}
+EXTRA_VIEWS = ("side", "back")  # optional extra pictures for the 3D pipeline
 
 
 @dataclass
@@ -58,6 +70,7 @@ class Job:
     id: str
     dir: Path
     options: dict
+    pipeline: str = "2d"
     status: Literal["queued", "running", "done", "failed"] = "queued"
     created: float = field(default_factory=time.time)
     started: float | None = None
@@ -68,7 +81,7 @@ class Job:
     def outputs(self) -> list[dict]:
         return [
             {"name": n, "label": label, "url": f"/api/jobs/{self.id}/files/{n}", "size": (self.dir / n).stat().st_size}
-            for n, label in OUTPUTS.items()
+            for n, label in PIPELINES[self.pipeline][1].items()
             if (self.dir / n).is_file()
         ]
 
@@ -77,6 +90,7 @@ class Job:
         return {
             "id": self.id,
             "status": self.status,
+            "pipeline": self.pipeline,
             "options": self.options,
             "created": self.created,
             "elapsed": round(end - self.started, 1) if self.started else 0,
@@ -124,9 +138,40 @@ def build_command(job: Job, image: Path) -> list[str]:
     return cmd
 
 
+def build_command_3d(job: Job, image: Path) -> list[str]:
+    o = job.options
+    d = job.dir
+    cmd = [sys.executable, str(ROOT / "main3d.py"), str(image),
+           "--json", str(d / "character.json"), "--mesh-glb", str(d / "model.glb")]
+    for name, val in o["choices"].items():
+        cmd += [_CHOICES3[name]["flag"], val]
+    cmd += [_FLAGS3[name]["flag"] for name in o.get("flags", [])]
+    for view in EXTRA_VIEWS:
+        f = next(d.glob(f"{view}.*"), None)
+        if f is not None:
+            cmd += [f"--{view}", str(f)]
+    for key in ("height", "faces", "seed", "steps", "octree", "num_parts"):
+        cmd += [f"--{key.replace('_', '-')}", str(o[key])]
+    if o["json_only"]:
+        cmd.append("--json-only")
+        return cmd
+    cmd += ["--out", str(d / "character.blend"), "--resolution", str(o["resolution"])]
+    if o["glb"]:
+        cmd += ["--glb", str(d / "character.glb")]
+    if o["fbx"]:
+        cmd += ["--fbx", str(d / "character.fbx")]
+    if o["render"]:
+        cmd += ["--png", str(d / "render.png")]
+    if o["animate"]:
+        cmd += ["--mp4", str(d / "animation.mp4")]
+    if o["opaque"]:
+        cmd.append("--opaque")
+    return cmd
+
+
 def run_job(job: Job, image: Path) -> None:
     job.status, job.started = "running", time.time()
-    cmd = build_command(job, image)
+    cmd = build_command_3d(job, image) if job.pipeline == "3d" else build_command(job, image)
     job.log.append("$ " + " ".join(Path(c).name if c.startswith(str(job.dir)) else c for c in cmd[1:]))
     try:
         proc = subprocess.Popen(
@@ -172,29 +217,45 @@ def health() -> dict:
 OWN_FLAGS = {"json_only", "no_parts", "rig", "animate", "opaque", "verbose", "list_models", "help"}
 
 
-def _catalog() -> dict:
-    """models.catalog() keyed by CLI flag, when the pipeline has a model registry (labels,
-    descriptions, download size, whether each model can run in this install)."""
+# 3D-only switches the page places itself
+OWN_FLAGS_3D = OWN_FLAGS | {"animate", "opaque", "json_only"}
+
+
+def _catalog(registry: str = "models") -> dict:
+    """The model registry's catalog() keyed by CLI flag, when the pipeline has one (labels,
+    descriptions, download size, VRAM, licence, whether each model can run in this install)."""
+    import importlib
+
     try:
-        import models
+        mod = importlib.import_module(registry)
     except ImportError:
         return {}
     try:
-        return {stage["flag"]: {**stage, "id": sid} for sid, stage in models.catalog().items()}
+        cat = {stage["flag"]: {**stage, "id": sid} for sid, stage in mod.catalog().items()}
     except Exception:  # a broken registry must not take the UI down
         return {}
+    if registry != "models":  # the 3D CLI reuses the 2D background models
+        cat = {**{k: v for k, v in _catalog("models").items() if k not in cat}, **cat}
+    return cat
+
+
+LABELS = {"bg": "Background removal method", "ik": "IK controls (arms and legs)",
+          "offload": "CPU offload", "side_view": "Side view shows"}
 
 
 def _humanize(name: str) -> str:
-    return name.replace("_", " ").capitalize()
+    return LABELS.get(name) or name.replace("_", " ").capitalize()
 
 
-def discover_options() -> tuple[list[dict], list[dict]]:
-    """Read main.py's parser: every option with ``choices`` becomes a picker and every extra
+def discover_options(module: str = "main", registry: str = "models", own: set | None = None
+                     ) -> tuple[list[dict], list[dict]]:
+    """Read a CLI's parser: every option with ``choices`` becomes a picker and every extra
     on/off flag a checkbox, so new models and switches appear in the UI with no frontend change."""
-    import main  # stdlib-only at import time
+    import importlib
 
-    catalog = _catalog()
+    main = importlib.import_module(module)  # stdlib-only at import time
+    own = OWN_FLAGS if own is None else own
+    catalog = _catalog(registry)
     choices, flags = [], []
     for group in main.build_parser()._action_groups:
         for act in group._group_actions:
@@ -218,11 +279,13 @@ def discover_options() -> tuple[list[dict], list[dict]]:
                             "description": info.get(str(c), {}).get("description", ""),
                             "download_mb": info.get(str(c), {}).get("download_mb", 0),
                             "available": info.get(str(c), {}).get("available", True),
+                            "vram_gb": info.get(str(c), {}).get("vram_gb", 0),
+                            "license": info.get(str(c), {}).get("license", ""),
                         }
                         for c in act.choices
                     ],
                 })
-            elif act.nargs == 0 and act.const is True and act.dest not in OWN_FLAGS:
+            elif act.nargs == 0 and act.const is True and act.dest not in own:
                 negated = act.dest.startswith("no_")
                 flags.append({
                     "name": act.dest,
@@ -236,12 +299,27 @@ def discover_options() -> tuple[list[dict], list[dict]]:
 
 
 _CHOICES, _FLAGS = ({c["name"]: c for c in lst} for lst in discover_options())
+_CHOICES3, _FLAGS3 = ({c["name"]: c for c in lst}
+                      for lst in discover_options("main3d", "char3d.registry", OWN_FLAGS_3D))
 # The UI defaults to fills + lines rather than the CLI's line-art default.
 UI_DEFAULTS = {"style": "both"}
 
 
+def _first_available(c: dict) -> str | None:
+    """The CLI default, or the first installed choice when the default can't run here (a 3D
+    model whose package or GPU stack isn't installed), so the page never preselects a dead option."""
+    ids = {o["id"]: o for o in c["choices"]}
+    d = c["default"]
+    if d in ids and not ids[d]["available"]:
+        return next((o["id"] for o in c["choices"] if o["available"]), d)
+    return d
+
+
 @app.get("/api/options")
-def options() -> dict:
+def options(pipeline: str = "2d") -> dict:
+    if pipeline == "3d":
+        return {"choices": [{**c, "default": _first_available(c)} for c in _CHOICES3.values()],
+                "flags": list(_FLAGS3.values())}
     return {
         "choices": [{**c, "default": UI_DEFAULTS.get(c["name"], c["default"])} for c in _CHOICES.values()],
         "flags": list(_FLAGS.values()),
@@ -263,34 +341,80 @@ def _num(form, name: str, cast, default, lo, hi):
     return val
 
 
-@app.post("/api/jobs")
-async def create_job(request: Request) -> dict:
-    form = await request.form()
-    image = form.get("image")
-    if not isinstance(image, StarletteUpload):
-        raise HTTPException(422, "send the picture as the 'image' file field")
-    ext = Path(image.filename or "").suffix.lower()
+async def _read_image(upload) -> tuple[str, bytes]:
+    ext = Path(upload.filename or "").suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(400, f"unsupported image type {ext or '(none)'}; use one of {sorted(ALLOWED_EXT)}")
-    data = await image.read(MAX_UPLOAD + 1)
+    data = await upload.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, f"image larger than {MAX_UPLOAD // (1024 * 1024)} MB")
+    return ext, data
 
+
+def _choices(form, table: dict, defaults: dict) -> dict:
     choices = {}
-    for name, c in _CHOICES.items():
-        val = form.get(name) or UI_DEFAULTS.get(name) or c["default"]
+    for name, c in table.items():
+        val = form.get(name) or defaults.get(name) or c["default"]
         if val is None:
             continue
         ids = [o["id"] for o in c["choices"]]
         if val not in ids:
             raise HTTPException(422, f"{name} must be one of {ids}")
         choices[name] = val
+    return choices
+
+
+def _flags(form, table: dict) -> list[str]:
     # Checkbox value is the flag's meaning in the UI: for an inverted "--no-x" flag, unticked = pass it.
-    flags = []
-    for name, fl in _FLAGS.items():
+    out = []
+    for name, fl in table.items():
         ticked = _bool(form.get(name), fl["inverted"])
         if ticked != fl["inverted"]:
-            flags.append(name)
+            out.append(name)
+    return out
+
+
+def _options_3d(form) -> dict:
+    return dict(
+        choices=_choices(form, _CHOICES3, {n: _first_available(c) for n, c in _CHOICES3.items()}),
+        flags=_flags(form, _FLAGS3),
+        height=_num(form, "height", float, 1.8, 0.1, 50),
+        faces=_num(form, "faces", int, 60000, 0, 2_000_000),
+        seed=_num(form, "seed", int, 0, 0, 2**31 - 1),
+        steps=_num(form, "steps", int, 0, 0, 200),
+        octree=_num(form, "octree", int, 256, 64, 512),
+        num_parts=_num(form, "num_parts", int, 0, 0, 16),
+        resolution=_num(form, "resolution", int, 1024, 128, 4096),
+        animate=_bool(form.get("animate3d") or form.get("animate"), False),
+        render=_bool(form.get("render"), True),
+        glb=_bool(form.get("glb"), True),
+        fbx=_bool(form.get("fbx"), False),
+        opaque=_bool(form.get("opaque"), False),
+        json_only=_bool(form.get("json_only"), False),
+    )
+
+
+@app.post("/api/jobs")
+async def create_job(request: Request) -> dict:
+    form = await request.form()
+    pipeline = form.get("pipeline") or "2d"
+    if pipeline not in PIPELINES:
+        raise HTTPException(422, f"pipeline must be one of {sorted(PIPELINES)}")
+    image = form.get("image")
+    if not isinstance(image, StarletteUpload):
+        raise HTTPException(422, "send the picture as the 'image' file field")
+    ext, data = await _read_image(image)
+    extra = {}
+    if pipeline == "3d":
+        for view in EXTRA_VIEWS:
+            up = form.get(view)
+            if isinstance(up, StarletteUpload) and up.filename:
+                extra[view] = await _read_image(up)
+        options = _options_3d(form)
+        return _submit(pipeline, options, ext, data, extra)
+
+    choices = _choices(form, _CHOICES, UI_DEFAULTS)
+    flags = _flags(form, _FLAGS)
     animate = _bool(form.get("animate"), False)
     options = dict(
         choices=choices,
@@ -311,13 +435,19 @@ async def create_job(request: Request) -> dict:
         json_only=_bool(form.get("json_only"), False),
     )
 
+    return _submit("2d", options, ext, data, {})
+
+
+def _submit(pipeline: str, options: dict, ext: str, data: bytes, extra: dict) -> dict:
     _prune()
     job_id = uuid.uuid4().hex[:12]
     job_dir = DATA_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     src = job_dir / f"input{ext}"
     src.write_bytes(data)
-    job = Job(id=job_id, dir=job_dir, options=options)
+    for view, (vext, vdata) in extra.items():
+        (job_dir / f"{view}{vext}").write_bytes(vdata)
+    job = Job(id=job_id, dir=job_dir, options=options, pipeline=pipeline)
     with _lock:
         _jobs[job_id] = job
     _pool.submit(run_job, job, src)
@@ -353,7 +483,7 @@ def get_input(job_id: str) -> FileResponse:
 @app.get("/api/jobs/{job_id}/files/{name}")
 def get_file(job_id: str, name: str, download: bool = False) -> FileResponse:
     job = _get(job_id)
-    if name not in OUTPUTS or not re.fullmatch(r"[a-z]+\.[a-z0-9]+", name):
+    if name not in PIPELINES[job.pipeline][1] or not re.fullmatch(r"[a-z]+\.[a-z0-9]+", name):
         raise HTTPException(404, "unknown output")
     path = job.dir / name
     if not path.is_file():

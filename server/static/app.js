@@ -29,19 +29,37 @@ const NICE = {
 // Every pipeline option with a fixed set of choices comes from /api/options, which reads
 // main.py's CLI (and its model registry, when there is one). Options the page doesn't place
 // itself (new models) go under "Models"; extra on/off switches go under "Fine tuning".
-async function loadChoices() {
-  const res = await fetch("/api/options");
+const pipeline = () => form.querySelector('input[name="pipeline"]:checked').value;
+
+// Show the fieldsets of the chosen pipeline; hidden ones are disabled so they aren't submitted.
+function showPipeline(p) {
+  for (const fs of form.querySelectorAll("fieldset[data-pipeline]")) {
+    const on = fs.dataset.pipeline === p;
+    fs.hidden = !on;
+    fs.disabled = !on;
+  }
+  form.querySelectorAll(".dyn").forEach((el) => el.remove());
+  $("go").textContent = p === "3d" ? "Generate 3D character" : "Generate";
+  loadChoices(p);
+}
+for (const r of form.querySelectorAll('input[name="pipeline"]')) r.addEventListener("change", () => showPipeline(pipeline()));
+
+async function loadChoices(p = "2d") {
+  const res = await fetch(`/api/options?pipeline=${p}`);
   if (!res.ok) return;
   const { choices, flags = [] } = await res.json();
+  if (p !== pipeline()) return;  // switched again while loading
+  const box3d = $("models3d");
   for (const c of choices) {
-    let sel = form.querySelector(`select[name="${c.name}"]`);
+    let sel = form.querySelector(`fieldset:not([hidden]) select[name="${c.name}"], fieldset:not([data-pipeline]) select[name="${c.name}"]`);
     if (!sel) {
       const label = document.createElement("label");
+      label.className = "dyn";
       label.append(c.label);
       sel = document.createElement("select");
       sel.name = c.name;
       label.append(sel);
-      $("models").append(label);
+      (p === "3d" ? box3d : $("models")).append(label);
     }
     sel.innerHTML = "";
     for (const o of c.choices) {
@@ -64,7 +82,7 @@ async function loadChoices() {
   box.hidden = flags.length === 0;
   for (const fl of flags) {
     const label = document.createElement("label");
-    label.className = "check";
+    label.className = "check dyn";
     label.title = fl.help;
     const cb = document.createElement("input");
     cb.type = "checkbox";
@@ -80,7 +98,10 @@ async function loadChoices() {
 function describe(o) {
   const parts = [];
   if (o.description) parts.push(o.description);
-  if (o.download_mb) parts.push(`${o.download_mb} MB download on first use.`);
+  if (o.vram_gb) parts.push(`Needs about ${o.vram_gb} GB of GPU memory.`);
+  if (o.download_mb) parts.push(`${o.download_mb >= 1000 ? (o.download_mb / 1000).toFixed(1) + " GB" : o.download_mb + " MB"} download on first use.`);
+  if (o.license) parts.push(`Licence: ${o.license}.`);
+  if (!o.available) parts.push("Not installed in this server (see README: 3D pipeline).");
   return parts.join(" ");
 }
 
@@ -114,9 +135,11 @@ form.addEventListener("submit", async (e) => {
   if (!fileInput.files.length) { alertStatus("failed", "Choose an image first."); return; }
   const body = new FormData();
   body.append("image", fileInput.files[0]);
+  body.append("pipeline", pipeline());
   for (const el of form.elements) {
-    if (!el.name || el.name === "image") continue;
-    if (el.type === "checkbox") body.append(el.name, el.checked && !el.disabled ? "true" : "false");
+    if (!el.name || el.name === "image" || el.name === "pipeline" || el.disabled || el.closest("fieldset:disabled")) continue;
+    if (el.type === "checkbox") body.append(el.name, el.checked ? "true" : "false");
+    else if (el.type === "file") { if (el.files.length) body.append(el.name, el.files[0]); }
     else body.append(el.name, el.value);
   }
   $("go").disabled = true;
@@ -193,12 +216,13 @@ async function loadHistory() {
   ul.innerHTML = "";
   for (const j of await res.json()) {
     const li = document.createElement("li");
-    li.textContent = `${new Date(j.created * 1000).toLocaleTimeString()} · ${(j.options.choices || {}).style || ""} · ${j.status}`;
+    const what = j.pipeline === "3d" ? `3D ${(j.options.choices || {}).mesh_model || ""}` : (j.options.choices || {}).style || "";
+    li.textContent = `${new Date(j.created * 1000).toLocaleTimeString()} · ${what} · ${j.status}`;
     li.onclick = () => { location.hash = j.id; watch(j.id); };
     ul.append(li);
   }
 }
 
-loadChoices();
+showPipeline(pipeline());
 loadHistory();
 if (location.hash.length > 1) watch(location.hash.slice(1));
